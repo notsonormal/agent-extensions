@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { addNote, formatFeedback, pending, replyName, sameTarget, sendGroups, verdictOn } from "../feedback.js";
+import { addNote, formatFeedback, pending, replyGroup, replyName, sameTarget, verdictOn } from "../feedback.js";
 
 const note = (id, kind, block, extra = {}) => ({ id, kind, block, range: null, comment: "", ...extra });
 
@@ -41,21 +41,20 @@ test("a note is pending until sent, and again after a change", () => {
 const reply = ["Intro line.", "", "- login page", "", "Drop the `legacy` path."].join("\n");
 
 test("the message uses Herdr Annotate's format, in reply order", () => {
-  const groups = sendGroups(
-    [{
+  const group = replyGroup(
+    {
       index: 0,
       text: reply,
-      open: true,
       notes: [
         note(2, "remove", 2),
         note(1, "comment", 1, { comment: "Which page?\nBe specific." }),
         note(3, "approve", 0, { comment: "ok" }),
       ],
-    }],
+    },
     1,
   );
   assert.equal(
-    formatFeedback(groups),
+    formatFeedback([group]),
     [
       "# Annotations on pi · last message",
       "",
@@ -82,42 +81,17 @@ test("the message uses Herdr Annotate's format, in reply order", () => {
 
 test("a removed quote with a backtick run gets a longer fence", () => {
   const text = "Use ```js fences.";
-  const out = formatFeedback(sendGroups([{ index: 0, text, open: true, notes: [note(1, "remove", 0)] }], 1));
+  const out = formatFeedback([replyGroup({ index: 0, text, notes: [note(1, "remove", 0)] }, 1)]);
   assert.match(out, /\n````\nUse ```js fences\.\n````\n/);
 });
 
-test("two replies with notes get one named section each, oldest first in picker order", () => {
-  const groups = sendGroups(
-    [
-      { index: 2, text: "# Old plan\nbody", open: false, notes: [note(1, "comment", 1, { comment: "x" })] },
-      { index: 0, text: "Newest reply", open: true, notes: [note(2, "approve", 0)] },
-    ],
-    3,
-  );
-  assert.deepEqual(groups.map((g) => g.name), ['pi · message 1 of 3 ("Newest reply")', 'pi · message 3 of 3 ("Old plan")']);
+test("an older reply is named by its place, not as the last message", () => {
+  const group = replyGroup({ index: 6, text: "**Restart pi.** Exit pi.", notes: [note(1, "approve", 0)] }, 25);
+  assert.equal(group.name, 'pi · message 7 of 25 ("**Restart pi.** Exit pi.")');
 });
 
-test("a reply that is not open and whose notes were all sent is left out", () => {
-  const groups = sendGroups(
-    [
-      { index: 1, text: "old", open: false, notes: [note(1, "approve", 0, { sent: 9 })] },
-      { index: 0, text: "new", open: true, notes: [note(2, "approve", 0, { sent: 9 })] },
-    ],
-    2,
-  );
-  assert.deepEqual(groups.map((g) => g.index), [0]);
-  assert.equal(groups[0].name, "pi · last message");
-});
-
-test("a lone older reply is named by its place, not as the last message", () => {
-  const groups = sendGroups(
-    [
-      { index: 6, text: "**Restart pi.** Exit pi.", open: true, notes: [note(1, "approve", 0)] },
-      { index: 0, text: "new", open: false, notes: [] },
-    ],
-    25,
-  );
-  assert.deepEqual(groups.map((g) => g.name), ['pi · message 7 of 25 ("**Restart pi.** Exit pi.")']);
+test("the newest reply is the last message", () => {
+  assert.equal(replyGroup({ index: 0, text: "new", notes: [] }, 25).name, "pi · last message");
 });
 
 test("no notes gives the no-annotations text", () => {

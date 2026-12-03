@@ -34,8 +34,8 @@ commit `64f02e7` (2026-11-29).
 2. When pi has more than one reply, the picker comes first: "Which message?",
    pi's last 25 replies, newest first, as `HH:MM  first line`. `↑`/`↓` (also
    `PageUp`, `PageDown`, `Home`, `End`) preview a reply on the left. `Enter` or
-   a click opens it. `Esc` goes back to the reply that was open (at first, the
-   newest). `P` or **Messages (P)** opens the picker again.
+   a click opens it. `Esc` opens the newest reply. After that the popup stays on
+   that reply. To annotate another reply, close the popup and open it again.
 3. Each paragraph, heading, list item (nested items too), table and code block
    is a block. Hover a block for 👍 looks good, 💬 comment, ✗ remove.
    Or select text in a block and use the bar that appears above the footer.
@@ -49,11 +49,10 @@ commit `64f02e7` (2026-11-29).
 
 ## What a send covers
 
-As Herdr Annotate's reply review (scope "All"):
-
-- The open reply's notes, all of them, sent before or not.
-- Every other reply with a note that is not sent yet, with all its notes.
-- A note that you change after a send counts as not sent.
+The open reply's notes, all of them, sent before or not (Herdr Annotate's
+scope "All"). Notes live only while the popup is open, as in Herdr Annotate.
+Closing the popup drops them, sent or not, so old notes never come back into a
+later send.
 
 ## The message
 
@@ -80,8 +79,8 @@ Drop the `legacy` path.
   code fence that is longer than any backtick run in the quote.
 - Line numbers count lines of the reply.
 - Notes are in reply order.
-- With notes on two or more replies, each reply gets its own section, named
-  `pi · message 2 of 25 ("first line")` as the picker numbers it.
+- The heading names the reply. The newest reply is `pi · last message`. An
+  older one is `pi · message 7 of 25 ("first line")`, as the picker numbers it.
 
 ## How it finds the replies
 
@@ -126,11 +125,11 @@ the message to the clipboard and says so. The notes stay unsent.
 | Difference | Reason |
 |---|---|
 | The picker is in the notes panel's place, beside the preview, not a box over the reply. | The popup is already an overlay. The list beside the preview leaves the preview uncovered. |
-| Notes are kept per reply in `localStorage`, not only in memory. | The popup closes on `Esc` or a click outside. That must not lose notes. |
+| One reply per popup: after you open a reply, the picker does not come back (Herdr Annotate's `p`). | User decision. Each send is about one reply, and a send never repeats the notes of another reply. |
 | One 👍 or ✗ per block or selection. | User decision. |
-| Notes on one older reply are headed `pi · message N of M ("first line")`, not `pi · last message`. | pi reads "last message" as its newest reply, so the line numbers would point into the wrong reply. Herdr Annotate names every lone reply "last message" (`last/mod.rs`). |
+| Notes on an older reply are headed `pi · message N of M ("first line")`, not `pi · last message`. | pi reads "last message" as its newest reply, so the line numbers would point into the wrong reply. Herdr Annotate names every lone reply "last message" (`last/mod.rs`). |
 | One check more before a send: pi's status must be present. | For pi in a container the foreground process is the host's `docker compose exec`. It stays when pi quits to the container's bash, and `reported` stays true. Only `status` turns null (tested 2026-11-29). |
-| Keys: `ctrl-shift-a` opens, `Ctrl+Enter` sends, `Ctrl+Shift+Enter` sends and closes, `P` opens the picker. | The desktop app has no Herdr TUI prefix keys. |
+| Keys: `ctrl-shift-a` opens, `Ctrl+Enter` sends, `Ctrl+Shift+Enter` sends and closes. | The desktop app has no Herdr TUI prefix keys. |
 | Notes are made on blocks and selections, not on lines with a cursor. | The desktop app shows rendered Markdown, not a text grid. |
 
 ## Limits
@@ -152,12 +151,18 @@ the message to the clipboard and says so. The notes stay unsent.
 - Node: `node --test herdr-app/mods/annotate/test/*.test.js` from the repo root.
   `reader.js` (branch, `/tree` leaf and tip, pick limit, broken chain),
   `blocks.js` (verbatim quotes and line numbers for blocks and selections),
-  `feedback.js` (verdict rules, the message format, sections for two replies,
-  sent notes), `config.js` (the container file) and `deliver.js` and
+  `feedback.js` (verdict rules, the message format, the reply heading, sent
+  notes), `config.js` (the container file) and `deliver.js` and
   `sessions.js` with a fake `herdr` module (each check and each `hc` error kind).
-- Window, 2026-11-29: the picker opened first with 25 replies of the local pi.
-  Picker keys, clicks, the sent marks and a send with this version were not
-  tested in the window yet.
+  `popup.test.js` runs `main.js` with fake UI modules (`test/fake-ui.js`) and
+  presses its keys and clicks its buttons through the handlers it registers:
+  picker once, no picker after a reply opens, notes gone after close, a comment
+  on words inside a paragraph, Send, Send & close, a failed send. It cannot see
+  how the window draws the popup, or if the window passes keys and clicks on.
+- Window, 2026-12-03, with the earlier multi-reply version: picker keys and
+  clicks, 👍 ✗ 💬, sends to a local pi, sent marks, line numbers and quotes.
+  The one-reply version and a note on a selection are not tested in the
+  window yet.
 - Earlier versions, 2026-11-29: a real pi on this computer and in a container
   on another machine (the popup showed the reply), a pi with no record (the
   message), a send to a local pi and to a container pi, and a pi started by

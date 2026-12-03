@@ -4,11 +4,15 @@
 // message. Opens from ctrl-shift-a (keys.json) or the palette, for the focused
 // terminal.
 //
+// Notes live only while the popup is open, as in Herdr Annotate. Closing it
+// without a send drops them, so old notes never come back into a later send.
+//
 // Differences from Herdr Annotate, each for a reason:
 // - The picker sits in the notes panel's place, beside the preview. The popup
 //   is already an overlay, and the list there leaves the preview uncovered.
-// - Notes are kept per reply in localStorage, not only in memory: the popup
-//   closes on Esc or a click outside, and closing it must not lose notes.
+// - One reply per popup: after you open a reply, the picker does not come back
+//   (Herdr Annotate's `p`). A user decision: each send is about one reply, and a
+//   reply is never sent again by a send from another.
 // - One 👍 or ✗ per block or selection: a user decision (feedback.js).
 // - The extra status check before a send: see deliver.js.
 
@@ -17,7 +21,7 @@ import { v_flex, h_flex, TextView, TextareaState, Textarea } from "gpui-base";
 import { focused, agents, props, closeOverlay, theme, checking } from "herdr";
 import { locate, recentReplies } from "./sessions.js";
 import { splitBlocks, plain } from "./blocks.js";
-import { KINDS, verdictOn, addNote, pending, placed, sendGroups, formatFeedback } from "./feedback.js";
+import { KINDS, verdictOn, addNote, pending, placed, replyGroup, formatFeedback } from "./feedback.js";
 import { deliver, failureStatus } from "./deliver.js";
 
 export default class Annotate extends View {
@@ -30,7 +34,6 @@ export default class Annotate extends View {
     this.mode = "browse"; // pick | browse
     this.open = 0; // the reply shown
     this.pickCursor = 0;
-    this.pickReturn = 0; // the reply Esc in the picker goes back to
     this.blocks = [];
     this.notes = [];
     this.sel = null; // { block, text, range }
@@ -50,6 +53,8 @@ export default class Annotate extends View {
     this.terminal = f?.terminal ?? null;
     this.agent = agents().find((a) => a.address === this.terminal) ?? null;
     if (checking()) return;
+    // Versions up to v0.1.1 kept notes in localStorage. Nothing reads them now.
+    localStorage.clear();
     if (!this.terminal) return this.fail("Focus a pi terminal first, then open Annotate again.");
     cx.spawn(async (cx) => {
       try {
@@ -81,40 +86,21 @@ export default class Annotate extends View {
   get replies() { return this.session?.replies ?? []; }
   get reply() { return this.replies[this.open]; }
 
-  // ---- replies and their notes ----
+  // ---- the reply ----
 
-  keyOf(i) { return `annotate:${this.session.file}:${this.replies[i].id}`; }
-
-  notesOf(i) {
-    if (i === this.open) return this.notes;
-    return load(this.keyOf(i));
-  }
-
+  /** Shows a reply. Only the picker calls it, before any note exists. */
   show(i) {
     this.open = i;
     this.blocks = splitBlocks(this.reply.text);
-    this.notes = load(this.keyOf(i));
+    this.notes = [];
     this.sel = null;
     this.editing = null;
     this.hover = -1;
   }
 
-  store() {
-    const key = this.keyOf(this.open);
-    if (this.notes.length) localStorage.setItem(key, JSON.stringify(this.notes));
-    else localStorage.removeItem(key);
-  }
-
   close() { closeOverlay(props().overlay); }
 
-  // ---- picker ----
-
-  openPicker() {
-    if (this.replies.length < 2 || this.editing) return;
-    this.pickReturn = this.open;
-    this.pickCursor = this.open;
-    this.mode = "pick";
-  }
+  // ---- picker: once, when the popup opens ----
 
   pickMove(to) {
     this.pickCursor = Math.max(0, Math.min(this.replies.length - 1, to));
@@ -129,10 +115,9 @@ export default class Annotate extends View {
     this.handle.focus();
   }
 
+  /** Esc in the picker opens the newest reply, as Herdr Annotate does. */
   pickCancel() {
-    this.show(this.pickReturn);
-    this.pickCursor = this.pickReturn;
-    this.mode = "browse";
+    this.pickOpen(0);
   }
 
   // ---- notes ----
@@ -148,7 +133,6 @@ export default class Annotate extends View {
       this.notes = verdict?.kind === "approve"
         ? this.notes.filter((n) => n !== verdict)
         : addNote(this.notes, { id: now, updated: now, kind, ...target, comment: "" });
-      this.store();
       return;
     }
     // ✗ on a target that is already marked ✗ opens that note, so you can change its reason.
@@ -174,7 +158,6 @@ export default class Annotate extends View {
     } else {
       this.notes = addNote(this.notes, { id: now, updated: now, kind: e.kind, block: e.block, quote: e.quote, range: e.range, comment });
     }
-    this.store();
     this.editing = null;
     this.sel = null;
     this.handle.focus();
@@ -188,30 +171,26 @@ export default class Annotate extends View {
   remove(id) {
     this.notes = this.notes.filter((n) => n.id !== id);
     if (this.editing?.id === id) this.editing = null;
-    this.store();
   }
 
   // ---- send ----
 
-  /** What a send covers now: Herdr Annotate's scope All over every reply with notes. */
-  groups() {
-    if (!this.session) return [];
-    const replies = this.replies
-      .map((r, index) => ({ index, text: r.text, notes: this.notesOf(index), open: index === this.open }))
-      .filter((r) => r.notes.length);
-    return sendGroups(replies, this.replies.length);
+  /** What a send covers: the open reply with all its notes. */
+  group() {
+    if (!this.reply) return null;
+    return replyGroup({ index: this.open, text: this.reply.text, notes: this.notes }, this.replies.length);
   }
 
   send(cx, closeAfter) {
     if (this.sending || this.state !== "ready") return;
-    const groups = this.groups();
-    const count = groups.reduce((n, g) => n + g.entries.length, 0);
+    const group = this.group();
+    const count = group?.entries.length ?? 0;
     if (!count) {
       this.status = { text: "nothing to send" };
       if (closeAfter) this.close();
       return;
     }
-    const text = formatFeedback(groups);
+    const text = formatFeedback([group]);
     const target = this.who;
     this.sending = true;
     this.status = { text: `Sending to ${target}… (hc waits while pi's prompt has unsent text)` };
@@ -225,14 +204,9 @@ export default class Annotate extends View {
       this.sending = false;
       if (r.ok) {
         const at = Date.now();
-        for (const g of groups) {
-          const ids = new Set(g.entries.map((e) => e.note.id));
-          const notes = this.notesOf(g.index).map((n) => (ids.has(n.id) ? { ...n, sent: at } : n));
-          if (g.index === this.open) { this.notes = notes; this.store(); }
-          else localStorage.setItem(this.keyOf(g.index), JSON.stringify(notes));
-        }
-        const across = groups.length > 1 ? ` across ${groups.length} replies` : "";
-        this.status = { text: `sent ${count} annotation(s)${across} → ${target}` };
+        const ids = new Set(group.entries.map((e) => e.note.id));
+        this.notes = this.notes.map((n) => (ids.has(n.id) ? { ...n, sent: at } : n));
+        this.status = { text: `sent ${count} annotation(s) → ${target}` };
         if (closeAfter) return this.close();
       } else {
         const copied = r.kind === "unavailable" && copyText(cx, text);
@@ -243,9 +217,9 @@ export default class Annotate extends View {
   }
 
   copy(cx) {
-    const groups = this.groups();
-    if (!groups.length) return;
-    copyText(cx, formatFeedback(groups));
+    const group = this.group();
+    if (!group?.entries.length) return;
+    copyText(cx, formatFeedback([group]));
     this.status = { text: "Copied to the clipboard." };
   }
 
@@ -269,8 +243,6 @@ export default class Annotate extends View {
       if (this.editing) this.saveEdit(); else this.send(cx, false);
     } else if (k === "ctrl-shift-enter" || k === "cmd-shift-enter") {
       if (!this.editing) this.send(cx, true);
-    } else if (k === "p" && !this.editing) {
-      this.openPicker();
     } else {
       used = false;
     }
@@ -304,9 +276,7 @@ export default class Annotate extends View {
         .child(div().flex_1().text_size(15).font_semibold().child(`Annotate reply · ${this.who}`))
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
       .when(Boolean(label), (el) => el.child(h_flex().items_center().gap(8)
-        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(label))
-        .when(n > 1 && this.mode !== "pick", (el) => el
-          .child(link(t, "pick", "Messages (P)", (_e, cx) => { this.openPicker(); cx.notify(); })))));
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(label))));
   }
 
   placeholder(t) {
@@ -346,7 +316,7 @@ export default class Annotate extends View {
     return v_flex().id("picker").w(330).flex_none().h_full().border_l_1().border_color(t.border).bg(t.surface)
       .child(v_flex().px(12).py(8).gap(2).border_b_1().border_color(t.border)
         .child(div().font_semibold().child("Which message?"))
-        .child(div().text_size(11).text_color(t.dim).child("↑↓ preview · Enter open · Esc cancel")))
+        .child(div().text_size(11).text_color(t.dim).child("↑↓ preview · Enter open · Esc newest")))
       .child(v_flex().id("picker-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(1)
         .children(this.replies.map((r, i) => {
           const on = i === this.pickCursor;
@@ -401,7 +371,7 @@ export default class Annotate extends View {
 
   footer(t) {
     const s = this.mode === "browse" ? this.sel : null;
-    const count = this.groups().reduce((n, g) => n + g.entries.length, 0);
+    const count = this.group()?.entries.length ?? 0;
     const off = !count || this.sending;
     return v_flex().border_t_1().border_color(t.border)
       .when(Boolean(s), (el) => el.child(h_flex().px(14).py(8).gap(8).items_center().bg(t.surface).border_b_1().border_color(t.border)
@@ -418,11 +388,6 @@ export default class Annotate extends View {
         .child(button(t, "send", this.sending ? "Sending…" : `Send ${count} ▸ ${this.who}`, true,
           (_e, cx) => { this.send(cx, false); cx.notify(); }, off)));
   }
-}
-
-/** A reply's notes. General notes (a removed feature) are left out. */
-function load(key) {
-  try { return JSON.parse(localStorage.getItem(key) ?? "[]").filter((n) => KINDS[n.kind]); } catch { return []; }
 }
 
 function copyText(cx, text) {
