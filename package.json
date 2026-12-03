@@ -1,7 +1,7 @@
 {
   "name": "@notsonormal/agent-extensions",
   "version": "0.1.0",
-  "description": "pi extensions and Herdr desktop mods: in-process sub-agents with a full-screen view, and annotating pi's replies from Herdr",
+  "description": "pi extensions and Herdr desktop mods: sub-agents (in-process, or in Herdr TUI panes), Anthropic rate-limit waits, and annotating pi's replies from Herdr",
   "type": "module",
   "private": true,
   "repository": {
@@ -17,7 +17,9 @@
   "pi": {
     "extensions": [
       "./pi/extensions/pi-inline-subagents/index.ts",
-      "./pi/extensions/annotate-session/index.ts"
+      "./pi/extensions/annotate-session/index.ts",
+      "./pi/extensions/pi-herdr-delegate/index.ts",
+      "./pi/extensions/rate-limit-wait/index.ts"
     ]
   },
   "peerDependencies": {
@@ -27,6 +29,6 @@
     "typebox": "*"
   },
   "scripts": {
-    "test": "node --test pi/extensions/*/index.test.ts herdr-app/mods/*/test/*.test.js"
+    "test": "node --test pi/extensions/*/*.test.ts herdr-app/mods/*/test/*.test.js"
   }
 }
