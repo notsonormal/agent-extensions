@@ -38,7 +38,7 @@ agent started with `hc run`, and these sub-agents have no terminal.
 
 Claude Code-style Markdown files: `~/.pi/agent/agents/<name>.md` (global) and
 `.pi/agents/<name>.md` (project, wins on a name clash). Frontmatter keys read:
-`name`, `description`, `model`, `tools` (comma list), `thinking`. The body is appended
+`name`, `description`, `model`, `tools` (comma list, `[a, "b"]` flow array or `- a` block list), `thinking`. The body is appended
 to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 
 ## How it works
@@ -50,6 +50,9 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
   moment of the call, narrowed by the role's `tools`. It never gets a tool the parent
   does not have, so a parent in plan mode starts read-only children.
 - Role files are read again on each call, so an edited role needs no restart.
+- Its requests ask for the 5-minute prompt cache, even when the shell exports
+  `PI_CACHE_RETENTION=long` for the main agent. A sub-agent has no long pauses, so the
+  dearer 1-hour cache write never pays for itself (`cache.ts`).
 - It cannot start sub-agents: the `subagent` tool is excluded and this extension is not
   loaded in the child. The extension finds itself by its own folder, so this works
   wherever pi installed it. `annotate-session` (and its old name `herdr-session`) is not
@@ -88,9 +91,10 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 | `viewer.ts` | Full-screen view and steer input |
 | `roles.ts` | Role file parsing and the child's tool set |
 | `selection.ts` | Key logic of the list selection (pure, no pi imports) |
+| `cache.ts` | Prompt cache length of a sub-agent's requests (pure, no pi imports) |
 | `format.ts` | Token, time and error text (pure, no pi imports) |
 | `skip.ts` | Which extensions a child must not load (pure, no pi imports) |
-| `index.test.ts` | Tests of `roles.ts`, `selection.ts`, `format.ts` and `skip.ts` |
+| `index.test.ts` | Tests of `cache.ts`, `roles.ts`, `selection.ts`, `format.ts` and `skip.ts` |
 
 ## Tests
 

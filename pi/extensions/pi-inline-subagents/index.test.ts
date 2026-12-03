@@ -12,10 +12,19 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 
+import { childRequestOptions } from "./cache.ts";
 import { errorText, formatElapsed, formatTokens } from "./format.ts";
 import { childTools, loadRoles, parseRole } from "./roles.ts";
 import { selectKey } from "./selection.ts";
 import { skipInChild } from "./skip.ts";
+
+// ── cache ────────────────────────────────────────────────────────────────────
+
+test("a child request asks for the short cache unless an option is set", () => {
+  assert.deepEqual(childRequestOptions(undefined), { cacheRetention: "short" });
+  assert.deepEqual(childRequestOptions({ maxTokens: 5 }), { maxTokens: 5, cacheRetention: "short" });
+  assert.deepEqual(childRequestOptions({ cacheRetention: "none" }), { cacheRetention: "none" });
+});
 
 // ── roles ────────────────────────────────────────────────────────────────────
 
@@ -45,6 +54,16 @@ test("a role file gives its frontmatter keys and body", () => {
     prompt: "Search only. Do not edit.",
     file: "/x/Explore.md",
   });
+});
+
+test("role tools may be a flow array or a block list", () => {
+  const flow = parseRole('---\nname: scout\ntools: ["read", \'ls\', grep]\n---\n', "/x/scout.md");
+  assert.deepEqual(flow.tools, ["read", "ls", "grep"]);
+  const block = parseRole("---\nname: scout\ntools:\n  - read\n  - \"bash\"\nmodel: a/b\n---\n", "/x/scout.md");
+  assert.deepEqual(block.tools, ["read", "bash"]);
+  assert.equal(block.model, "a/b");
+  const empty = parseRole("---\ntools: []\n---\n", "/x/none.md");
+  assert.equal(empty.tools, undefined);
 });
 
 test("a role file without frontmatter is named after the file", () => {

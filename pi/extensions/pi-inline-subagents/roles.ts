@@ -3,8 +3,8 @@
 //   ~/.pi/agent/agents/<name>.md   global roles
 //   <project>/.pi/agents/<name>.md project roles, which replace a global role of the same name
 //
-// Frontmatter keys read: name, description, model ("provider/id"), tools (comma list),
-// thinking. Other keys, such as permission, are ignored. The body, when present, is
+// Frontmatter keys read: name, description, model ("provider/id"), tools (a comma
+// list, a one-line flow array [a, "b"], or a block list of "- a" lines), thinking. Other keys, such as permission, are ignored. The body, when present, is
 // appended to the child's system prompt.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -28,24 +28,29 @@ export function parseRole(text: string, file: string): Role {
   const body = (match ? match[2] : text).trim();
 
   const fields: Record<string, string> = {};
+  const toolItems: string[] = [];
+  let key = "";
   for (const line of head.split(/\r?\n/)) {
     const pair = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line);
-    if (!pair) continue; // indented lines belong to a nested block
-    fields[pair[1]] = pair[2].trim().replace(/^["']|["']$/g, "");
+    if (pair) {
+      key = pair[1];
+      fields[key] = pair[2].trim().replace(/^["']|["']$/g, "");
+      continue;
+    }
+    // Indented lines belong to a nested block; only the tools block list is read.
+    const item = /^\s*-\s+(.+)$/.exec(line);
+    if (key === "tools" && item) toolItems.push(item[1]);
   }
 
-  const tools = fields.tools
-    ? fields.tools
-        .split(",")
-        .map((tool) => tool.trim())
-        .filter(Boolean)
-    : undefined;
+  const unquote = (tool: string) => tool.trim().replace(/^["']|["']$/g, "").trim();
+  const toolText = fields.tools?.replace(/^\[|\]$/g, "");
+  const tools = (toolText ? toolText.split(",") : toolItems).map(unquote).filter(Boolean);
 
   return {
     name: fields.name || fallback,
     description: fields.description || "",
     model: fields.model || undefined,
-    tools: tools && tools.length ? tools : undefined,
+    tools: tools.length ? tools : undefined,
     thinking: fields.thinking || undefined,
     prompt: body || undefined,
     file,

@@ -16,6 +16,7 @@ import {
 import type { Model } from "@earendil-works/pi-ai";
 import * as path from "node:path";
 
+import { childRequestOptions } from "./cache.ts";
 import { errorText, formatElapsed, formatTokens } from "./format.ts";
 
 export type ChildStatus = "starting" | "running" | "done" | "failed" | "aborted";
@@ -154,6 +155,12 @@ export class Child {
       settingsManager,
     });
     await session.bindExtensions({});
+    // Every request of the child, summaries included, goes through its own
+    // runtime (createAgentSession made one, so the parent's is not touched).
+    // Patching here keeps pi's own stream function and its auth mark.
+    const runtime = session.modelRuntime;
+    const stream = runtime.streamSimple.bind(runtime);
+    runtime.streamSimple = (model, context, options) => stream(model, context, childRequestOptions(options));
     // A name, so session lists and pi --resume show what the child was for.
     session.setSessionName(`subagent · ${this.role} · ${this.description}`);
     this.sessionFile = sessionManager.getSessionFile();
