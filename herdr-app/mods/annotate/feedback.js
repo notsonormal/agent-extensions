@@ -50,9 +50,10 @@ export function placed(notes, reply, blocks) {
 
 /**
  * Which replies a send covers, as Herdr Annotate's reply_feedback: every reply
- * with notes, except one that is not open and whose notes were all sent. One
- * reply is named "pi · last message"; two or more are named by their place in
- * the picker, so pi can tell them apart.
+ * with notes, except one that is not open and whose notes were all sent. The
+ * newest reply alone is named "pi · last message". Any other send names each
+ * reply by its place in the picker, so pi can tell which reply the line numbers
+ * belong to. Herdr Annotate calls a lone older reply "last message" too.
  * @param {{ index, text, notes, open }[]} replies with their blocks' notes
  * @param {number} total how many replies the picker lists
  */
@@ -62,7 +63,8 @@ export function sendGroups(replies, total) {
     .sort((a, b) => a.index - b.index)
     .map((r) => ({
       index: r.index,
-      name: chosen.length > 1 ? replyName(r.index, total, r.text) : "pi · last message",
+      name:
+        chosen.length === 1 && r.index === 0 ? "pi · last message" : replyName(r.index, total, r.text),
       entries: placed(r.notes, r.text, splitBlocks(r.text)),
     }));
 }

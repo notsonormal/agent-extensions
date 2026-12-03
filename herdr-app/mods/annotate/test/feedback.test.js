@@ -109,6 +109,17 @@ test("a reply that is not open and whose notes were all sent is left out", () =>
   assert.equal(groups[0].name, "pi · last message");
 });
 
+test("a lone older reply is named by its place, not as the last message", () => {
+  const groups = sendGroups(
+    [
+      { index: 6, text: "**Restart pi.** Exit pi.", open: true, notes: [note(1, "approve", 0)] },
+      { index: 0, text: "new", open: false, notes: [] },
+    ],
+    25,
+  );
+  assert.deepEqual(groups.map((g) => g.name), ['pi · message 7 of 25 ("**Restart pi.** Exit pi.")']);
+});
+
 test("no notes gives the no-annotations text", () => {
   assert.equal(formatFeedback([]), "No annotations.");
 });

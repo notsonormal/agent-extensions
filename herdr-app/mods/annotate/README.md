@@ -128,6 +128,7 @@ the message to the clipboard and says so. The notes stay unsent.
 | The picker is in the notes panel's place, beside the preview, not a box over the reply. | The popup is already an overlay. The list beside the preview leaves the preview uncovered. |
 | Notes are kept per reply in `localStorage`, not only in memory. | The popup closes on `Esc` or a click outside. That must not lose notes. |
 | One 👍 or ✗ per block or selection. | User decision. |
+| Notes on one older reply are headed `pi · message N of M ("first line")`, not `pi · last message`. | pi reads "last message" as its newest reply, so the line numbers would point into the wrong reply. Herdr Annotate names every lone reply "last message" (`last/mod.rs`). |
 | One check more before a send: pi's status must be present. | For pi in a container the foreground process is the host's `docker compose exec`. It stays when pi quits to the container's bash, and `reported` stays true. Only `status` turns null (tested 2026-11-29). |
 | Keys: `ctrl-shift-a` opens, `Ctrl+Enter` sends, `Ctrl+Shift+Enter` sends and closes, `P` opens the picker. | The desktop app has no Herdr TUI prefix keys. |
 | Notes are made on blocks and selections, not on lines with a cursor. | The desktop app shows rendered Markdown, not a text grid. |
