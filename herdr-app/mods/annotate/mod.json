@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Annotate reply",
+  "overlay": { "kind": "dialog", "width": 1000, "height": 0.85 },
+  "palette": [
+    { "title": "Annotate pi's last reply", "command": "mod.open", "args": { "name": "annotate" }, "words": "plannotator review feedback comment" }
+  ]
+}

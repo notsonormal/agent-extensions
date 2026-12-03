@@ -1,0 +1,188 @@
+// Tests of the pi-inline-subagents parts that do not need pi: role files, the
+// child's tool set, text formats, skipped extensions and the list selection keys.
+// Run with:
+// node --test pi/extensions/pi-inline-subagents/index.test.ts
+//
+// index.ts, child.ts, viewer.ts and widget.ts import pi's packages, which plain
+// node cannot load from this repo. Those parts were tested by hand in a pi window.
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import test from "node:test";
+
+import { errorText, formatElapsed, formatTokens } from "./format.ts";
+import { childTools, loadRoles, parseRole } from "./roles.ts";
+import { selectKey } from "./selection.ts";
+import { skipInChild } from "./skip.ts";
+
+// ── roles ────────────────────────────────────────────────────────────────────
+
+test("a role file gives its frontmatter keys and body", () => {
+  const role = parseRole(
+    [
+      "---",
+      "name: Explore",
+      'description: "Read-only search"',
+      "model: anthropic/claude-haiku-5-5",
+      "tools: read, bash, grep",
+      "thinking: low",
+      "permission:",
+      "  edit: deny",
+      "---",
+      "Search only. Do not edit.",
+      "",
+    ].join("\n"),
+    "/x/Explore.md",
+  );
+  assert.deepEqual(role, {
+    name: "Explore",
+    description: "Read-only search",
+    model: "anthropic/claude-haiku-5-5",
+    tools: ["read", "bash", "grep"],
+    thinking: "low",
+    prompt: "Search only. Do not edit.",
+    file: "/x/Explore.md",
+  });
+});
+
+test("a role file without frontmatter is named after the file", () => {
+  const role = parseRole("Just a prompt.\r\n", "/x/helper.md");
+  assert.equal(role.name, "helper");
+  assert.equal(role.prompt, "Just a prompt.");
+  assert.equal(role.tools, undefined);
+  assert.equal(role.model, undefined);
+});
+
+test("a project role replaces a global role of the same name", (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "subagents-agent-"));
+  const cwd = mkdtempSync(path.join(tmpdir(), "subagents-cwd-"));
+  t.after(() => {
+    rmSync(agentDir, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  mkdirSync(path.join(agentDir, "agents"));
+  mkdirSync(path.join(cwd, ".pi", "agents"), { recursive: true });
+  writeFileSync(path.join(agentDir, "agents", "Plan.md"), "---\nname: Plan\nmodel: a/global\n---\n");
+  writeFileSync(path.join(agentDir, "agents", "Other.md"), "---\nname: Other\n---\n");
+  writeFileSync(path.join(cwd, ".pi", "agents", "Plan.md"), "---\nname: Plan\nmodel: b/project\n---\n");
+  writeFileSync(path.join(cwd, ".pi", "agents", "notes.txt"), "not a role");
+
+  const roles = loadRoles(agentDir, cwd);
+  assert.deepEqual([...roles.keys()].sort(), ["Other", "Plan"]);
+  assert.equal(roles.get("Plan")?.model, "b/project");
+});
+
+test("missing role folders give no roles", () => {
+  assert.equal(loadRoles(path.join(tmpdir(), "no-such-agent-dir"), path.join(tmpdir(), "no-such-cwd")).size, 0);
+});
+
+// ── child tools ──────────────────────────────────────────────────────────────
+
+test("without a role a child gets the parent's active tools, without subagent", () => {
+  assert.deepEqual(childTools(["read", "bash", "subagent", "edit"]), ["read", "bash", "edit"]);
+});
+
+test("a role narrows the parent's tools", () => {
+  assert.deepEqual(childTools(["read", "bash", "edit", "write"], { tools: ["read", "bash"] }), ["read", "bash"]);
+});
+
+test("a role never adds a tool the parent lacks (plan mode stays read-only)", () => {
+  assert.deepEqual(childTools(["read", "bash"], { tools: ["read", "edit", "write", "subagent"] }), ["read"]);
+});
+
+// ── formats ──────────────────────────────────────────────────────────────────
+
+test("token counts use pi's footer format", () => {
+  const cases: [number, string][] = [
+    [0, "0"],
+    [999, "999"],
+    [1000, "1.0k"],
+    [8123, "8.1k"],
+    [12_345, "12k"],
+    [999_499, "999k"],
+    [1_000_000, "1.0M"],
+    [12_500_000, "13M"],
+  ];
+  for (const [count, text] of cases) assert.equal(formatTokens(count), text, String(count));
+});
+
+test("elapsed time is seconds under a minute, then minutes and padded seconds", () => {
+  assert.equal(formatElapsed(0), "0s");
+  assert.equal(formatElapsed(59_400), "59s");
+  assert.equal(formatElapsed(60_000), "1m00s");
+  assert.equal(formatElapsed(185_000), "3m05s");
+});
+
+test("errorText gives the message of an Error and the text of anything else", () => {
+  assert.equal(errorText(new Error("boom")), "boom");
+  assert.equal(errorText("plain"), "plain");
+});
+
+// ── extensions a child skips ─────────────────────────────────────────────────
+
+test("a child skips this extension wherever it is installed", () => {
+  const own = "C:\\p\\.pi\\git\\github.com\\me\\agent-extensions\\pi\\extensions\\pi-inline-subagents";
+  assert.equal(skipInChild(own, own + "\\index.ts"), true);
+  assert.equal(skipInChild(own, "c:/P/.pi/git/github.com/me/agent-extensions/pi/extensions/pi-inline-subagents/index.ts"), true);
+  assert.equal(skipInChild("/home/u/.pi/agent/extensions/x/", "/home/u/.pi/agent/extensions/x/index.ts"), true);
+});
+
+test("a child skips the terminal trackers, by new and old name", () => {
+  const own = "/a/pi-inline-subagents";
+  assert.equal(skipInChild(own, "/repo/pi/extensions/annotate-session/index.ts"), true);
+  assert.equal(skipInChild(own, "/repo/.pi/extensions/herdr-session/index.ts"), true);
+});
+
+test("a child loads other extensions, also ones with a similar folder name", () => {
+  const own = "/a/pi-inline-subagents";
+  assert.equal(skipInChild(own, "/a/pi-inline-subagents-extra/index.ts"), false);
+  assert.equal(skipInChild(own, "/home/u/.pi/agent/npm/node_modules/pi-blackhole/index.ts"), false);
+  assert.equal(skipInChild(own, "/repo/.pi/extensions/pi-plan-mode/index.ts"), false);
+});
+
+// ── list selection ───────────────────────────────────────────────────────────
+
+test("down on an empty editor selects the first row", () => {
+  assert.deepEqual(selectKey(undefined, 2, "down", true), { selected: 0, consume: true });
+});
+
+test("down does not select when the editor is busy or the list is empty", () => {
+  assert.deepEqual(selectKey(undefined, 2, "down", false), { selected: undefined, consume: false });
+  assert.deepEqual(selectKey(undefined, 0, "down", true), { selected: undefined, consume: false });
+});
+
+test("with no selection, other keys reach the editor", () => {
+  for (const key of ["up", "enter", "x", "escape", "other"] as const) {
+    assert.deepEqual(selectKey(undefined, 2, key, true), { selected: undefined, consume: false }, key);
+  }
+});
+
+test("down and up move inside the list; up from the first row leaves it", () => {
+  assert.equal(selectKey(0, 3, "down", false).selected, 1);
+  assert.equal(selectKey(2, 3, "down", false).selected, 2);
+  assert.equal(selectKey(2, 3, "up", false).selected, 1);
+  assert.deepEqual(selectKey(0, 3, "up", false), { selected: undefined, consume: true });
+});
+
+test("enter opens the selected row and leaves the list", () => {
+  assert.deepEqual(selectKey(1, 3, "enter", false), { selected: undefined, action: "open", index: 1, consume: true });
+});
+
+test("x stops or hides the selected row and keeps the selection", () => {
+  assert.deepEqual(selectKey(1, 3, "x", false), { selected: 1, action: "stop", index: 1, consume: true });
+});
+
+test("escape leaves the list without passing the key on", () => {
+  assert.deepEqual(selectKey(1, 3, "escape", false), { selected: undefined, consume: true });
+});
+
+test("any other key leaves the list and reaches the editor", () => {
+  assert.deepEqual(selectKey(1, 3, "other", false), { selected: undefined, consume: false });
+});
+
+test("a selection past the end, after rows went away, applies to the last row", () => {
+  assert.deepEqual(selectKey(4, 2, "enter", false), { selected: undefined, action: "open", index: 1, consume: true });
+  assert.deepEqual(selectKey(1, 0, "enter", false), { selected: undefined, consume: false });
+});

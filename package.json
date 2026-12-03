@@ -1,0 +1,32 @@
+{
+  "name": "@notsonormal/agent-extensions",
+  "version": "0.1.0",
+  "description": "pi extensions and Herdr desktop mods: in-process sub-agents with a full-screen view, and annotating pi's replies from Herdr",
+  "type": "module",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/notsonormal/agent-extensions.git"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "herdr"
+  ],
+  "//pi": "Only the pi/ folder is a pi package resource. herdr-app/ holds Herdr desktop mods, installed with scripts/install-herdr-mods.sh.",
+  "pi": {
+    "extensions": [
+      "./pi/extensions/pi-inline-subagents/index.ts",
+      "./pi/extensions/annotate-session/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "scripts": {
+    "test": "node --test pi/extensions/*/index.test.ts herdr-app/mods/*/test/*.test.js"
+  }
+}
