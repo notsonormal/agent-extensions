@@ -4,11 +4,15 @@
 //           Foreground: the tool call waits and returns the child's final answer.
 //           Background: the call returns at once; the answer arrives later as a
 //           follow-up message, which starts a turn if the parent is idle.
-// Widget:   one row per sub-agent below the editor. ↓ on an empty input selects
-//           a row, Enter opens it, x stops it. A click opens it in fullscreen mode.
-// View:     alt+a or /agents opens the newest sub-agent full screen. Tab and
-//           Shift+Tab switch, Esc returns to the main conversation, the bottom
-//           row steers.
+// Widget:   one row per running sub-agent below the editor, plus failed or
+//           stopped ones for 30 s; one that succeeds leaves at once, with a hint
+//           line. ↓ on an empty input selects a row, Enter opens it, x stops or
+//           hides it. A click opens it in fullscreen mode.
+// View:     alt+a or /agents opens the newest sub-agent full screen. It lists
+//           running sub-agents and those that finished in the last 30 s (see
+//           listing.ts). Tab and Shift+Tab switch, Esc returns to the main
+//           conversation, the bottom row steers. The view stays open when its
+//           sub-agent finishes.
 // Status:   while background children run and the parent is idle, the terminal
 //           status (OSC 7501) stays "working", so Herdr does not show the tab as done.
 // Roles:    ~/.pi/agent/agents/*.md and .pi/agents/*.md (see roles.ts).
@@ -22,6 +26,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Child } from "./child.ts";
+import { recentlyDone, viewChildren, widgetRows } from "./listing.ts";
 import { childTools, loadRoles, type Role } from "./roles.ts";
 import { type ListKey, selectKey } from "./selection.ts";
 import { skipInChild } from "./skip.ts";
@@ -30,8 +35,6 @@ import { SubagentWidget } from "./widget.ts";
 
 const WIDGET = "subagents";
 const VIEW_KEY = "alt+a";
-/** Finished children stay in the widget this long, so a quick result is still visible. */
-const LINGER_MS = 30_000;
 
 /** This extension's folder, wherever pi installed it (project, package clone, global). */
 const OWN_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -70,6 +73,8 @@ export default function subagents(pi: ExtensionAPI) {
   let ticker: ReturnType<typeof setInterval> | undefined;
   let counter = 0;
   let viewerOpen = false;
+  /** The open view, so the child on screen stays listed. */
+  let viewer: SubagentViewer | undefined;
   /** The TUI, from the widget factory. Needed for focus checks and status reports. */
   let tui: TUI | undefined;
   let widgetMounted = false;
@@ -83,13 +88,20 @@ export default function subagents(pi: ExtensionAPI) {
 
   // ── widget ──────────────────────────────────────────────────────────────
 
-  const visibleChildren = () =>
-    children.filter((c) => !c.dismissed && (c.running || (c.endedAt && Date.now() - c.endedAt < LINGER_MS)));
+  const visibleChildren = () => widgetRows(children, Date.now());
+
+  /** Children the view lists. Drops the others, so their messages can be freed. */
+  const listedChildren = (open = viewer?.current): Child[] => {
+    const list = viewChildren(children, Date.now(), open);
+    if (list.length < children.length) children.splice(0, children.length, ...list);
+    return list;
+  };
 
   const refreshWidget = () => {
     if (!ui?.hasUI) return;
+    listedChildren();
     const list = visibleChildren();
-    if (!list.length) {
+    if (!list.length && !recentlyDone(children, Date.now())) {
       selected = undefined;
       if (widgetMounted) ui.ui.setWidget(WIDGET, undefined);
       widgetMounted = false;
@@ -109,6 +121,7 @@ export default function subagents(pi: ExtensionAPI) {
           return new SubagentWidget({
             theme,
             rows: visibleChildren,
+            finished: () => recentlyDone(children, Date.now()),
             selected: () => selected,
             viewKey: VIEW_KEY,
             open: (child) => ui && void openViewer(ui, child),
@@ -164,17 +177,18 @@ export default function subagents(pi: ExtensionAPI) {
       return;
     }
     if (viewerOpen) return;
-    if (!children.length) {
-      ctx.ui.notify("No sub-agents have run in this session yet", "info");
+    const list = listedChildren(pick);
+    if (!list.length) {
+      ctx.ui.notify("No sub-agent is running or finished in the last 30 seconds", "info");
       return;
     }
-    const start = pick ?? [...children].reverse().find((c) => c.running) ?? children[children.length - 1];
+    const start = pick ?? [...list].reverse().find((c) => c.running) ?? list[list.length - 1];
     viewerOpen = true;
     selected = undefined;
     try {
       await ctx.ui.custom<void>(
         (tui, theme, keybindings, done) =>
-          new SubagentViewer({ tui, theme, keybindings, cwd: ctx.cwd, children: () => children, start, done: () => done() }),
+          (viewer = new SubagentViewer({ tui, theme, keybindings, cwd: ctx.cwd, children: listedChildren, start, done: () => done() })),
         {
           overlay: true,
           overlayOptions: { anchor: "top-left", row: 0, col: 0, width: "100%", maxHeight: "100%", margin: 0 },
@@ -182,6 +196,8 @@ export default function subagents(pi: ExtensionAPI) {
       );
     } finally {
       viewerOpen = false;
+      viewer = undefined;
+      refreshWidget();
     }
   };
 

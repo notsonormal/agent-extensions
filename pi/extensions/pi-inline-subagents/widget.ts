@@ -1,4 +1,6 @@
-// The live list of sub-agents below the editor, one row per child.
+// The live list of sub-agents below the editor, one row per child that runs, or
+// that failed or was stopped in the last 30 s (listing.ts). A child that succeeds
+// leaves at once, and a hint line points to the view for 30 s, as in Claude Code.
 //
 // It is a component, not a string array, because pi cuts string widgets at ten
 // lines. Selection works like Claude Code's agent panel: ↓ in an empty editor
@@ -13,6 +15,8 @@ import type { Child } from "./child.ts";
 export interface WidgetOptions {
   theme: any;
   rows: () => Child[];
+  /** Children that succeeded in the last 30 s, for the hint line. */
+  finished: () => number;
   /** Index of the selected row, or undefined when the editor has the keys. */
   selected: () => number | undefined;
   viewKey: string;
@@ -54,10 +58,13 @@ export class SubagentWidget implements Component {
       return truncateToWidth(prefix + body, width);
     });
     const current = selected === undefined ? undefined : rows[selected];
+    const done = this.o.finished();
     const hint =
-      current === undefined
-        ? `↓ on an empty input selects · ${this.o.viewKey} or /agents watches`
-        : `↑/↓ move · enter watch · x ${current.running ? "stop" : "hide"} · esc back`;
+      current !== undefined
+        ? `↑/↓ move · enter watch · x ${current.running ? "stop" : "hide"} · esc back`
+        : rows.length
+          ? `↓ on an empty input selects · ${this.o.viewKey} or /agents watches`
+          : `✓ ${done} sub-agent${done === 1 ? "" : "s"} finished · ${this.o.viewKey} or /agents to see ${done === 1 ? "it" : "them"}`;
     lines.push(truncateToWidth(t.fg("dim", `  ${hint}`), width));
     return lines;
   }

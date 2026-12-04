@@ -17,7 +17,13 @@ register a `subagent` tool.
 | In the view | `PgUp`/`PgDn`, `↑`/`↓` or the wheel scroll · `Tab`/`Shift+Tab` switch sub-agent · `ctrl+o` expands tool output · type and `Enter` to steer (running only) · `Esc` back |
 | Stop | `x` in the list, or `Esc` in the main conversation for a foreground sub-agent. All sub-agents stop when the pi session ends |
 
-A widget below the editor lists running sub-agents and, for 30 seconds, finished ones.
+A widget below the editor lists running sub-agents, and for 30 seconds those that
+failed or were stopped. A sub-agent that succeeds leaves the widget at once, and a hint
+line says it finished. The view (`alt+a`, `/agents`, `Tab`) lists running sub-agents and
+those that finished in the last 30 seconds. An older one leaves both lists and its
+messages are freed. Its session file stays on disk. The view stays open when its
+sub-agent finishes, and that sub-agent stays listed until you close the view. These
+rules follow Claude Code's agent panel and `/tasks` list (`listing.ts`).
 Each row shows role, description, model, current tool, tool count, context size and
 run time. The view's top row shows role, description, current tool, tool count, run
 time, foreground or background, and position. Below the steer input, one row uses the
@@ -91,10 +97,11 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 | `viewer.ts` | Full-screen view and steer input |
 | `roles.ts` | Role file parsing and the child's tool set |
 | `selection.ts` | Key logic of the list selection (pure, no pi imports) |
+| `listing.ts` | Which sub-agents the widget and the view list (pure, no pi imports) |
 | `cache.ts` | Prompt cache length of a sub-agent's requests (pure, no pi imports) |
 | `format.ts` | Token, time and error text (pure, no pi imports) |
 | `skip.ts` | Which extensions a child must not load (pure, no pi imports) |
-| `index.test.ts` | Tests of `cache.ts`, `roles.ts`, `selection.ts`, `format.ts` and `skip.ts` |
+| `index.test.ts` | Tests of `cache.ts`, `listing.ts`, `roles.ts`, `selection.ts`, `format.ts` and `skip.ts` |
 
 ## Tests
 

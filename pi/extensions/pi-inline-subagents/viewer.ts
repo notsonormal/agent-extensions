@@ -109,13 +109,19 @@ export interface ViewerOptions {
   theme: any;
   keybindings: any;
   cwd: string;
-  children: () => Child[];
+  /** The children to switch between. The open child must stay in the list. */
+  children: (open: Child) => Child[];
   start: Child;
   done: () => void;
 }
 
 export class SubagentViewer implements Component {
   private child: Child;
+
+  /** The child on screen now. */
+  get current(): Child {
+    return this.child;
+  }
   private input: Input;
   private transcript?: Container;
   private rows?: { width: number; lines: string[] };
@@ -214,7 +220,7 @@ export class SubagentViewer implements Component {
   private title(width: number): string {
     const t = this.o.theme;
     const c = this.child;
-    const list = this.o.children();
+    const list = this.o.children(this.child);
     const status = c.running
       ? t.fg("accent", `● ${c.activity}`)
       : c.status === "done"
@@ -279,7 +285,7 @@ export class SubagentViewer implements Component {
       live ? "enter send" : "",
       "esc back",
       "PgUp/PgDn ↑/↓ wheel scroll",
-      this.o.children().length > 1 ? "tab/shift+tab switch" : "",
+      this.o.children(this.child).length > 1 ? "tab/shift+tab switch" : "",
       `ctrl+o ${this.expanded ? "collapse" : "expand"} tools`,
       this.follow ? "following" : `${pct}%`,
     ].filter(Boolean);
@@ -338,7 +344,7 @@ export class SubagentViewer implements Component {
   }
 
   private next(step: 1 | -1): void {
-    const list = this.o.children();
+    const list = this.o.children(this.child);
     if (list.length < 2) return;
     this.scroll.set(this.child.id, { offset: this.offset, follow: this.follow });
     this.child = list[(list.indexOf(this.child) + step + list.length) % list.length];

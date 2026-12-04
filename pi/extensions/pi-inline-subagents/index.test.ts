@@ -1,5 +1,6 @@
 // Tests of the pi-inline-subagents parts that do not need pi: role files, the
-// child's tool set, text formats, skipped extensions and the list selection keys.
+// child's tool set, text formats, skipped extensions, the list selection keys and
+// which children the widget and the view list.
 // Run with:
 // node --test pi/extensions/pi-inline-subagents/index.test.ts
 //
@@ -14,6 +15,7 @@ import test from "node:test";
 
 import { childRequestOptions } from "./cache.ts";
 import { errorText, formatElapsed, formatTokens } from "./format.ts";
+import { LINGER_MS, recentlyDone, viewChildren, widgetRows } from "./listing.ts";
 import { childTools, loadRoles, parseRole } from "./roles.ts";
 import { selectKey } from "./selection.ts";
 import { skipInChild } from "./skip.ts";
@@ -24,6 +26,39 @@ test("a child request asks for the short cache unless an option is set", () => {
   assert.deepEqual(childRequestOptions(undefined), { cacheRetention: "short" });
   assert.deepEqual(childRequestOptions({ maxTokens: 5 }), { maxTokens: 5, cacheRetention: "short" });
   assert.deepEqual(childRequestOptions({ cacheRetention: "none" }), { cacheRetention: "none" });
+});
+
+// ── listing ──────────────────────────────────────────────────────────────────
+
+const NOW = 1_000_000;
+const kid = (name: string, status: string, endedAgo?: number, dismissed = false) => ({
+  name,
+  status,
+  running: status === "running",
+  endedAt: endedAgo === undefined ? undefined : NOW - endedAgo,
+  dismissed,
+});
+const names = (list: { name: string }[]) => list.map((c) => c.name);
+
+test("the widget drops a success at once and keeps a failure for a while", () => {
+  const list = [
+    kid("run", "running"),
+    kid("ok", "done", 1),
+    kid("bad", "failed", 1),
+    kid("stopped", "aborted", 1),
+    kid("old", "failed", LINGER_MS),
+    kid("hidden", "failed", 1, true),
+  ];
+  assert.deepEqual(names(widgetRows(list, NOW)), ["run", "bad", "stopped"]);
+  assert.equal(recentlyDone(list, NOW), 1);
+  assert.equal(recentlyDone([kid("ok", "done", LINGER_MS)], NOW), 0);
+});
+
+test("the view lists running and recently finished children, and keeps the open one", () => {
+  const old = kid("old", "done", LINGER_MS + 5);
+  const list = [kid("run", "running"), kid("ok", "done", 1), kid("bad", "failed", 1), old, kid("hidden", "done", 1, true)];
+  assert.deepEqual(names(viewChildren(list, NOW)), ["run", "ok", "bad"]);
+  assert.deepEqual(names(viewChildren(list, NOW, old)), ["run", "ok", "bad", "old"]);
 });
 
 // ── roles ────────────────────────────────────────────────────────────────────
