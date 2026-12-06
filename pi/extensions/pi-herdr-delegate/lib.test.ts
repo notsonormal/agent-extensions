@@ -14,6 +14,8 @@ import {
 	formatResult,
 	LOCK_FILE,
 	markPaneGone,
+	parentAlive,
+	processStartTime,
 	providerOf,
 	queueDecision,
 	readJobFolders,
@@ -318,6 +320,31 @@ test("a dead holder frees its place", async () => {
 	assert.deepEqual(await claimPlace(root, job, { alive }), { starts: false, place: 1 });
 	markPaneGone(path.join(root, "child-of-dead"));
 	assert.deepEqual(await claimPlace(root, job, { alive }), { starts: true, place: 1 });
+});
+
+test("a running agent inside a dead parent's process frees its place", async () => {
+	const root = tempRoot();
+	for (let i = 0; i < 4; i++) writeJob(root, `live${i}`, {});
+	writeJob(root, "inline-dead", { parentPid: DEAD, inProcess: true });
+	const job = newJob(root, "new");
+	assert.deepEqual(await claimPlace(root, job, { alive }), { starts: true, place: 1 });
+	writeJob(root, "inline-live", { inProcess: true });
+	assert.deepEqual(await claimPlace(root, newJob(root, "next"), { alive }), { starts: false, place: 1 });
+});
+
+test("a parent whose pid a later process took is not alive", () => {
+	const job = { id: "j", dir: "/x", status: "running" as const, queuedAt: 1, role: { name: "s", model: "go/x" }, parentPid: LIVE };
+	const startTime = () => 42;
+	assert.equal(parentAlive({ ...job, parentStartTime: 42 }, alive, startTime), true);
+	assert.equal(parentAlive({ ...job, parentStartTime: 41 }, alive, startTime), false);
+	assert.equal(parentAlive(job, alive, startTime), true);
+	assert.equal(parentAlive({ ...job, parentStartTime: 41 }, alive, () => undefined), true);
+	assert.equal(parentAlive({ ...job, parentPid: DEAD, parentStartTime: 42 }, alive, startTime), false);
+});
+
+test("processStartTime reads this process and nothing for a missing one", () => {
+	assert.equal(typeof processStartTime(process.pid), process.platform === "linux" ? "number" : "undefined");
+	assert.equal(processStartTime(2 ** 30), undefined);
 });
 
 test("the oldest queued job of a provider starts first, across parents", async () => {

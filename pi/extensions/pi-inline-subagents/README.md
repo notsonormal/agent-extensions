@@ -15,7 +15,8 @@ register a `subagent` tool.
 | Watch | `alt+a` or `/agents` opens the newest sub-agent full screen |
 | Pick from the list | `↓` on an empty input selects a row · `↑`/`↓` move · `Enter` watches · `x` stops a running sub-agent or hides a finished row · `Esc` or any other key goes back to the input. In fullscreen mode a click on a row watches it |
 | In the view | `PgUp`/`PgDn`, `↑`/`↓` or the wheel scroll · `Tab`/`Shift+Tab` switch sub-agent · `ctrl+o` expands tool output · type and `Enter` to steer (running only) · `Esc` back |
-| Stop | `x` in the list, or `Esc` in the main conversation for a foreground sub-agent. All sub-agents stop when the pi session ends |
+| Run limit | At most 5 sub-agents per provider run at once, counted over every pi process on the machine, delegates of [`pi-herdr-delegate`](../pi-herdr-delegate/) included. The rest wait in the queue of their provider, oldest first, and their row says `queued · place N` |
+| Stop | `x` in the list (a waiting sub-agent too), or `Esc` in the main conversation for a foreground sub-agent. All sub-agents stop when the pi session ends |
 
 A widget below the editor lists running sub-agents, and for 30 seconds those that
 failed or were stopped. A sub-agent that succeeds leaves the widget at once, and a hint
@@ -29,6 +30,26 @@ run time. The view's top row shows role, description, current tool, tool count, 
 time, foreground or background, and position. Below the steer input, one row uses the
 format of pi's own footer: tokens, cost and context on the left, `(provider) model •
 thinking` on the right.
+
+## Run limit
+
+A provider limits concurrent requests per account, whichever pi session they come
+from. So the limit is that of `pi-herdr-delegate`, and both extensions share its
+places (`run-limit.ts`). Each sub-agent writes a job folder
+`~/.pi/agent/delegate/inline-<id>/job.json` and claims a place under the lock file
+`~/.pi/agent/delegate/.queue.lock`. The provider is that of the sub-agent's model.
+
+- A sub-agent that must wait shows `queued · place N` in the list. A background call
+  answers that it is queued and at which place. A foreground call waits.
+- A waiting sub-agent asks again every 2 seconds, because a place that another pi
+  process frees sends no signal. A place freed in this process lets the next one start
+  at once.
+- The folder is removed when the sub-agent ends. Its `job.json` has `inProcess`, so a
+  place of a pi process that died is free at once. The next pi process that loads the
+  extension removes such folders. `job.json` also holds the start time of the pi
+  process, so a later process that gets the same pid does not keep the place taken.
+- A sub-agent takes no place when neither the parent, its role nor the call names a
+  model, because pi picks the model inside the child.
 
 ## Terminal status
 
@@ -101,7 +122,8 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 | `cache.ts` | Prompt cache length of a sub-agent's requests (pure, no pi imports) |
 | `format.ts` | Token, time and error text (pure, no pi imports) |
 | `skip.ts` | Which extensions a child must not load (pure, no pi imports) |
-| `index.test.ts` | Tests of `cache.ts`, `listing.ts`, `roles.ts`, `selection.ts`, `format.ts` and `skip.ts` |
+| `run-limit.ts` | The run limit per provider over every pi process, on the places of `pi-herdr-delegate` (no pi imports) |
+| `index.test.ts` | Tests of `cache.ts`, `listing.ts`, `roles.ts`, `selection.ts`, `format.ts`, `skip.ts` and `run-limit.ts` |
 
 ## Tests
 

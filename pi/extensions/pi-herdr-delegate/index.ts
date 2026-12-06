@@ -13,7 +13,8 @@
 // Job folders live in ~/.pi/agent/delegate/<id>/: job.json, task.md,
 // result.json, exit (the child's exit code), status.json (a blocking prompt) and
 // pane-gone (a poll found the pane closed). The run limit counts the folders of
-// every pi process, under the lock file .queue.lock in the same root.
+// every pi process, under the lock file .queue.lock in the same root. The
+// sub-agents of pi-inline-subagents write inline-<id> folders there too.
 // Roles come from ~/.pi/agent/agents/*.md and <cwd>/.pi/agents/*.md; only
 // name, model, thinking and tools are read.
 // @ts-nocheck
@@ -33,6 +34,7 @@ import {
 	claimPlace,
 	formatResult,
 	holdsPlace,
+	JOBS_ROOT,
 	type JobStatus,
 	MAX_RUNNING_JOBS,
 	markPaneGone,
@@ -53,7 +55,6 @@ import {
 import { readState } from "../rate-limit-wait/state.ts";
 
 const execFileAsync = promisify(execFile);
-const JOBS_ROOT = path.join(os.homedir(), ".pi", "agent", "delegate");
 const TAB_LABEL = "agents";
 const POLL_MS = 2000;
 const PANE_CHECK_MS = 15000;
@@ -395,7 +396,7 @@ function parentMode(pi) {
 		name: "delegate",
 		label: "Delegate",
 		description: [
-			`Start an agent in its own herdr pane on one task. The call returns at once. The agent's last message comes back later as a delegate-result message, which starts your next turn. Calls in one message start together, but at most ${MAX_RUNNING_JOBS} agents per provider run at once, counted over every pi session on the machine; the rest wait in the queue of their provider and start in the order they were asked for, and the answer of such a task says it is queued and at which place.`,
+			`Start an agent in its own herdr pane on one task. The call returns at once. The agent's last message comes back later as a delegate-result message, which starts your next turn. Calls in one message start together, but at most ${MAX_RUNNING_JOBS} agents per provider run at once, counted over every pi session on the machine, sub-agents included; the rest wait in the queue of their provider and start in the order they were asked for, and the answer of such a task says it is queued and at which place.`,
 			"The agent sees `task`, `files` and the project instructions, but not this conversation.",
 			"Roles (model, thinking, tools):",
 			roleList,

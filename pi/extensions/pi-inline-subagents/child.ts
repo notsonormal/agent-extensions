@@ -18,8 +18,9 @@ import * as path from "node:path";
 
 import { childRequestOptions } from "./cache.ts";
 import { errorText, formatElapsed, formatTokens } from "./format.ts";
+import type { Place } from "./run-limit.ts";
 
-export type ChildStatus = "starting" | "running" | "done" | "failed" | "aborted";
+export type ChildStatus = "queued" | "starting" | "running" | "done" | "failed" | "aborted";
 
 export interface ChildOptions {
   id: string;
@@ -36,6 +37,8 @@ export interface ChildOptions {
   rolePrompt?: string;
   /** Extension files the child must not load (this extension, terminal trackers). */
   skipExtensions: (resolvedPath: string) => boolean;
+  /** Its place in the run limit of its provider. The child starts when the place is ready, and gives it up when it ends. */
+  place?: Place;
 }
 
 /** Tools the child never gets, so a child cannot spawn children. */
@@ -51,7 +54,8 @@ export class Child {
   readonly description: string;
   readonly task: string;
   readonly background: boolean;
-  readonly startedAt = Date.now();
+  /** When the child got its place; the run time counts from here, not from the call. */
+  private started = Date.now();
   status: ChildStatus = "starting";
   endedAt?: number;
   session?: AgentSession;
@@ -88,11 +92,21 @@ export class Child {
     this.task = options.task;
     this.background = options.background;
     this.thinkingLevel = options.thinkingLevel;
+    const place = options.place;
+    if (place?.queued !== undefined) {
+      this.status = "queued";
+      this.activity = queuedActivity(place.queued);
+      place.onQueuedChange = () => {
+        if (this.status !== "queued") return;
+        if (place.queued !== undefined) this.activity = queuedActivity(place.queued);
+        this.emit();
+      };
+    }
   }
 
   /** "12s" or "3m05s" since start, frozen at the end. */
   get elapsed(): string {
-    return formatElapsed((this.endedAt ?? Date.now()) - this.startedAt);
+    return formatElapsed((this.endedAt ?? Date.now()) - this.started);
   }
 
   /** "8.1k ctx", or "" before the first model reply. */
@@ -104,8 +118,9 @@ export class Child {
     return this.finalMessages ?? [...(this.session?.messages ?? [])];
   }
 
+  /** True from the call until the end, while it waits for a place too. */
   get running(): boolean {
-    return this.status === "starting" || this.status === "running";
+    return this.status === "queued" || this.status === "starting" || this.status === "running";
   }
 
   /** Listeners get every session event, plus a bare call on status changes. */
@@ -172,6 +187,14 @@ export class Child {
   /** Runs the task to the end. Resolves with the final answer, or throws. */
   async run(): Promise<string> {
     try {
+      if (this.status === "queued") {
+        await this.options.place!.ready;
+        this.status = "starting";
+        this.activity = "starting";
+        this.started = Date.now();
+        this.emit();
+      }
+      if (this.abortRequested) throw new Error("aborted before start");
       const session = await this.create();
       this.session = session;
       if (this.abortRequested) throw new Error("aborted before start");
@@ -225,6 +248,7 @@ export class Child {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.finalMessages = [...(this.session?.messages ?? [])];
+    this.options.place?.release();
     this.emit();
     // Keep the session object for the viewer; release its runtime.
     try {
@@ -244,6 +268,11 @@ export class Child {
 
   async abort(): Promise<void> {
     this.abortRequested = true;
+    this.options.place?.cancel();
     if (this.session && this.running) await this.session.abort();
   }
+}
+
+function queuedActivity(place: number): string {
+  return `queued · place ${place}`;
 }

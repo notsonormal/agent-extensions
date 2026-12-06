@@ -15,6 +15,9 @@
 //           sub-agent finishes.
 // Status:   while background children run and the parent is idle, the terminal
 //           status (OSC 7501) stays "working", so Herdr does not show the tab as done.
+// Limit:    at most 5 sub-agents per provider run at once over every pi process,
+//           delegates of pi-herdr-delegate included; the rest wait in order
+//           (run-limit.ts).
 // Roles:    ~/.pi/agent/agents/*.md and .pi/agents/*.md (see roles.ts).
 // Sessions: each child writes a normal pi session file under the parent's
 //           session folder, with parentSession in its header.
@@ -25,9 +28,11 @@ import { Type } from "typebox";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { JOBS_ROOT, MAX_RUNNING_JOBS } from "../pi-herdr-delegate/lib.ts";
 import { Child } from "./child.ts";
 import { recentlyDone, viewChildren, widgetRows } from "./listing.ts";
 import { childTools, loadRoles, type Role } from "./roles.ts";
+import { RunLimit } from "./run-limit.ts";
 import { type ListKey, selectKey } from "./selection.ts";
 import { skipInChild } from "./skip.ts";
 import { SubagentViewer } from "./viewer.ts";
@@ -85,6 +90,7 @@ export default function subagents(pi: ExtensionAPI) {
   // Only for the tool description, which is fixed at load. execute() reads the role
   // files again from ctx.cwd, so a session in another folder gets that folder's roles.
   const roles = loadRoles(agentDir, process.cwd());
+  const runLimit = new RunLimit(JOBS_ROOT);
 
   // ── widget ──────────────────────────────────────────────────────────────
 
@@ -247,7 +253,9 @@ export default function subagents(pi: ExtensionAPI) {
       "The task text is all it knows: include every path, constraint and expected output format.",
       "Foreground (default): waits and returns the sub-agent's final answer.",
       "background: true returns at once; the answer arrives later as a message. Use it for long work you",
-      "do not need before your next step. Several subagent calls in one message run in parallel.",
+      "do not need before your next step. Several subagent calls in one message run in parallel, but at most",
+      `${MAX_RUNNING_JOBS} sub-agents per provider run at once over every pi session on the machine; the rest wait`,
+      "in the queue of their provider and start in the order they were asked for.",
       "",
       "Roles:",
       describeRoles(roles),
@@ -281,6 +289,8 @@ export default function subagents(pi: ExtensionAPI) {
         if (!found) throw new Error(`Model "${modelSpec}" was not found. Use provider/id, or omit model to use ${ctx.model?.provider}/${ctx.model?.id}.`);
         model = found;
       }
+      // With no model, pi picks its default inside the child, so the provider is unknown here and the child takes no place.
+      const place = model ? await runLimit.enter(role?.name ?? "general", `${model.provider}/${model.id}`) : undefined;
 
       const child = new Child({
         id: `a${++counter}`,
@@ -296,6 +306,7 @@ export default function subagents(pi: ExtensionAPI) {
         tools,
         rolePrompt: role?.prompt,
         skipExtensions: skipExtension,
+        place,
       });
       children.push(child);
       child.on(() => refreshWidget());
@@ -319,8 +330,11 @@ export default function subagents(pi: ExtensionAPI) {
               ),
             ),
         );
+        const started = place?.queued
+          ? `Queued background sub-agent ${label} at place ${place.queued} in the ${model!.provider} queue: at most ${MAX_RUNNING_JOBS} ${model!.provider} agents run at once over all pi sessions. It starts when its turn comes.`
+          : `Started background sub-agent ${label}.`;
         return {
-          content: [{ type: "text", text: `Started background sub-agent ${label}. Its answer will arrive as a message; do not wait or poll for it.` }],
+          content: [{ type: "text", text: `${started} Its answer will arrive as a message; do not wait or poll for it.` }],
           details: { id: child.id, background: true },
         };
       }
@@ -328,12 +342,15 @@ export default function subagents(pi: ExtensionAPI) {
       const onAbort = () => void child.abort();
       signal?.addEventListener("abort", onAbort, { once: true });
       let lastUpdate = 0;
+      const update = () =>
+        onUpdate?.({ content: [{ type: "text", text: `${label}: ${child.activity} (${child.elapsed})` }], details: { id: child.id, background: false } });
       const stop = child.on(() => {
         const now = Date.now();
         if (now - lastUpdate < 500) return;
         lastUpdate = now;
-        onUpdate?.({ content: [{ type: "text", text: `${label}: ${child.activity} (${child.elapsed})` }], details: { id: child.id, background: false } });
+        update();
       });
+      if (child.status === "queued") update();
       try {
         const answer = await child.run();
         return { content: [{ type: "text", text: withSteers(child, answer) }], details: { id: child.id, background: false } };

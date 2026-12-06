@@ -1,6 +1,6 @@
 // Tests of the pi-inline-subagents parts that do not need pi: role files, the
-// child's tool set, text formats, skipped extensions, the list selection keys and
-// which children the widget and the view list.
+// child's tool set, text formats, skipped extensions, the list selection keys,
+// which children the widget and the view list, and the run limit.
 // Run with:
 // node --test pi/extensions/pi-inline-subagents/index.test.ts
 //
@@ -8,7 +8,7 @@
 // node cannot load from this repo. Those parts were tested by hand in a pi window.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import test from "node:test";
@@ -17,6 +17,7 @@ import { childRequestOptions } from "./cache.ts";
 import { errorText, formatElapsed, formatTokens } from "./format.ts";
 import { LINGER_MS, recentlyDone, viewChildren, widgetRows } from "./listing.ts";
 import { childTools, loadRoles, parseRole } from "./roles.ts";
+import { type Place, RunLimit } from "./run-limit.ts";
 import { selectKey } from "./selection.ts";
 import { skipInChild } from "./skip.ts";
 
@@ -239,4 +240,103 @@ test("any other key leaves the list and reaches the editor", () => {
 test("a selection past the end, after rows went away, applies to the last row", () => {
   assert.deepEqual(selectKey(4, 2, "enter", false), { selected: undefined, action: "open", index: 1, consume: true });
   assert.deepEqual(selectKey(1, 0, "enter", false), { selected: undefined, consume: false });
+});
+
+// ── run limit ────────────────────────────────────────────────────────────────
+
+const DEAD_PID = 999_999;
+const limitAlive = (pid?: number) => pid !== DEAD_PID;
+const newLimit = (root: string) => new RunLimit(root, { pollMs: 10, alive: limitAlive });
+const limitRoot = () => mkdtempSync(path.join(tmpdir(), "run-limit-"));
+const folders = (root: string) => readdirSync(root).filter((name) => !name.startsWith("."));
+const enterMany = (limit: RunLimit, count: number, model = "go/x") =>
+  Promise.all(Array.from({ length: count }, () => limit.enter("scout", model)));
+// True when the place gets ready within the wait; the wait is long so a busy machine does not fail the test.
+const ready = (place: Place, waitMs = 2000) =>
+  Promise.race([place.ready.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), waitMs))]);
+
+// Writes a job folder as another pi process would.
+function writeJob(root: string, id: string, fields: Record<string, unknown>) {
+  const dir = path.join(root, id);
+  mkdirSync(dir);
+  const job = { id, dir, status: "running", queuedAt: 1, role: { name: "scout", model: "go/x" }, parentPid: process.pid, ...fields };
+  writeFileSync(path.join(dir, "job.json"), JSON.stringify(job));
+}
+
+test("five sub-agents of a provider run and the sixth waits for a place", async () => {
+  const root = limitRoot();
+  const limit = newLimit(root);
+  const running = await enterMany(limit, 5);
+  assert.ok(running.every((p) => p.queued === undefined));
+  const sixth = await limit.enter("scout", "go/x");
+  assert.equal(sixth.queued, 1);
+  const other = await limit.enter("scout", "anthropic/y");
+  assert.equal(other.queued, undefined);
+  running[0].release();
+  assert.equal(await ready(sixth), true);
+  assert.equal(sixth.queued, undefined);
+  for (const p of [...running.slice(1), sixth, other]) p.release();
+  assert.deepEqual(folders(root), []);
+});
+
+test("the places count over every process, delegates included", async () => {
+  const root = limitRoot();
+  writeJob(root, "delegate1", {});
+  const elsewhere = newLimit(root);
+  const theirs = await enterMany(elsewhere, 4);
+  const mine = await newLimit(root).enter("scout", "go/x");
+  assert.equal(mine.queued, 1);
+  // The other process frees a place; only the poll of this process sees it.
+  theirs[0].release();
+  assert.equal(await ready(mine), true);
+  mine.release();
+  for (const p of theirs.slice(1)) p.release();
+});
+
+test("a stopped sub-agent leaves the queue and its folder", async () => {
+  const root = limitRoot();
+  const limit = newLimit(root);
+  const running = await enterMany(limit, 5);
+  const first = await limit.enter("scout", "go/x");
+  const second = await limit.enter("scout", "go/x");
+  assert.equal(second.queued, 2);
+  first.cancel();
+  await assert.rejects(first.ready);
+  await limit.drain();
+  assert.equal(second.queued, 1);
+  assert.equal(folders(root).length, 6);
+  // A cancel after the start does nothing; release gives the place up.
+  running[0].cancel();
+  assert.equal(folders(root).length, 6);
+  running[0].release();
+  assert.equal(await ready(second), true);
+  for (const p of [...running.slice(1), second]) p.release();
+});
+
+test("the folders of ended processes free their places and are removed", async () => {
+  const root = limitRoot();
+  for (let i = 0; i < 3; i++) writeJob(root, `inline-dead${i}`, { provider: "go", parentPid: DEAD_PID, inProcess: true });
+  // A later process got the pid of an ended one: the start time tells them apart.
+  for (let i = 0; i < 2; i++) writeJob(root, `inline-reused${i}`, { provider: "go", parentStartTime: -1, inProcess: true });
+  const limit = newLimit(root);
+  assert.deepEqual(folders(root), []);
+  const place = await limit.enter("scout", "go/x");
+  assert.equal(place.queued, undefined);
+  const [name] = folders(root);
+  const job = JSON.parse(readFileSync(path.join(root, name, "job.json"), "utf8"));
+  assert.equal(job.status, "running");
+  assert.equal(job.inProcess, true);
+  place.release();
+  assert.equal(existsSync(path.join(root, name)), false);
+});
+
+test("a failed claim leaves no folder behind", async () => {
+  const root = limitRoot();
+  const limit = newLimit(root);
+  // An old folder in place of the lock file: breaking the stale lock fails at once, as rm of a folder.
+  const lock = path.join(root, ".queue.lock");
+  mkdirSync(lock);
+  utimesSync(lock, 0, 0);
+  await assert.rejects(limit.enter("scout", "go/x"));
+  assert.deepEqual(folders(root), []);
 });

@@ -16,7 +16,7 @@ Do not load both in one project.
 |---|---|
 | Start | The model calls `delegate`: `task`, optional `role`, `files`. The call returns at once. The agent's last message comes back later as a `delegate-result` message, which starts a turn. |
 | Stop | The model calls `delegate_cancel` with the id. No result follows. |
-| Queue | At most 5 agents per provider run at once, counted over every pi process on the machine (lock file `~/.pi/agent/delegate/.queue.lock`). The rest wait in order. |
+| Queue | At most 5 agents per provider run at once, counted over every pi process on the machine (lock file `~/.pi/agent/delegate/.queue.lock`). Sub-agents of [`pi-inline-subagents`](../pi-inline-subagents/) take the same places. The rest wait in order. |
 | Roles | `~/.pi/agent/agents/*.md` and `<project>/.pi/agents/*.md`. Read: `name`, `model`, `thinking`, `tools`, and `spare_model`. |
 | Spare model | A role's `spare_model` runs when the Anthropic subscription has spare 5-hour capacity. That needs the state file of [`rate-limit-wait`](../rate-limit-wait/), so load both. |
 | A child at a prompt | The parent reads the child's pane and quotes its last lines. |

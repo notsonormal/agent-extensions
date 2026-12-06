@@ -5,6 +5,7 @@
 // Tests: node --test pi/extensions/pi-herdr-delegate/lib.test.ts
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { FIVE_HOUR_S, type LimitState, pct, SEVEN_DAY_S, windowEnded } from "../rate-limit-wait/state.ts";
@@ -17,6 +18,11 @@ export interface Role {
 	// The model to use instead of `model` while the Anthropic sub has spare capacity.
 	spareModel?: string;
 }
+
+// The job folders of every pi process on the machine. pi-inline-subagents
+// writes a folder here for each of its sub-agents too, so both extensions share
+// the places of a provider.
+export const JOBS_ROOT = path.join(os.homedir(), ".pi", "agent", "delegate");
 
 export type JobStatus = "queued" | "starting" | "running" | "done" | "failed" | "cancelled";
 
@@ -67,6 +73,12 @@ export interface QueueJob {
 	parentPid?: number;
 	paneId?: string;
 	settled?: boolean;
+	// The agent runs inside the pi process of `parentPid` (pi-inline-subagents),
+	// so it ends when that process ends.
+	inProcess?: boolean;
+	// The start time of the `parentPid` process (`processStartTime`), so that a
+	// later process with the same pid does not count as the parent.
+	parentStartTime?: number;
 }
 
 export interface JobEntry {
@@ -119,19 +131,40 @@ export function pidAlive(pid: number | undefined): boolean {
 	}
 }
 
-// A running child holds its place until it ends or its pane is gone, even when
-// its parent died. A start holds a place only while its parent lives.
+// Clock ticks after boot, from /proc/<pid>/stat; undefined where there is no /proc.
+export function processStartTime(pid: number): number | undefined {
+	try {
+		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+		// The command name in parentheses may hold spaces, so count the fields after it.
+		const ticks = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
+		return Number.isFinite(ticks) ? ticks : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+// Pids are reused, so a recorded start time must match too.
+export function parentAlive(job: QueueJob, alive = pidAlive, startTime = processStartTime): boolean {
+	if (!alive(job.parentPid)) return false;
+	if (job.parentPid === undefined || job.parentStartTime === undefined) return true;
+	const current = startTime(job.parentPid);
+	return current === undefined || current === job.parentStartTime;
+}
+
+// A running child in a pane holds its place until it ends or its pane is gone,
+// even when its parent died. A start, or a child inside its parent's process,
+// holds a place only while its parent lives.
 export function holdsPlace(entry: JobEntry, alive = pidAlive): boolean {
 	if (entry.ended) return false;
-	if (entry.job.status === "running") return true;
-	if (entry.job.status === "starting") return alive(entry.job.parentPid);
+	if (entry.job.status === "running") return entry.job.inProcess ? parentAlive(entry.job, alive) : true;
+	if (entry.job.status === "starting") return parentAlive(entry.job, alive);
 	return false;
 }
 
 // A queued job of a dead parent waits for that session to come back, and
 // blocks no one until then.
 export function waitsInQueue(entry: JobEntry, alive = pidAlive): boolean {
-	return entry.job.status === "queued" && alive(entry.job.parentPid);
+	return entry.job.status === "queued" && parentAlive(entry.job, alive);
 }
 
 const queuedBefore = (a: QueueJob, b: QueueJob) => a.queuedAt < b.queuedAt || (a.queuedAt === b.queuedAt && a.id < b.id);
