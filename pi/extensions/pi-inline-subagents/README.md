@@ -83,7 +83,13 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 - It cannot start sub-agents: the `subagent` tool is excluded and this extension is not
   loaded in the child. The extension finds itself by its own folder, so this works
   wherever pi installed it. `annotate-session` (and its old name `herdr-session`) is not
-  loaded either, so a child never replaces the terminal's session record.
+  loaded either, so a child never replaces the terminal's session record. Nor is
+  `pi-session-search`: a child would open its own index, sync it and get the "Recent
+  Sessions" primer, which a sub-agent's task does not need.
+- When a child ends, its extensions get `session_shutdown` before the session is
+  disposed, as when pi ends its own session. `dispose()` alone marks their ctx stale
+  without telling them, so a timer of an extension that then touches the ctx throws,
+  and that throw can crash pi.
 - Its session file is `<parent session>/<time>_<id>.jsonl`, with `parentSession` in the
   header and the name `subagent · <role> · <description>`. `pi --session <file>` opens
   a finished one in the full UI.

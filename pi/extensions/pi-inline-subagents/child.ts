@@ -35,7 +35,7 @@ export interface ChildOptions {
   thinkingLevel?: string;
   tools?: string[];
   rolePrompt?: string;
-  /** Extension files the child must not load (this extension, terminal trackers). */
+  /** Extension files the child must not load (this extension, terminal trackers, pi-session-search). */
   skipExtensions: (resolvedPath: string) => boolean;
   /** Its place in the run limit of its provider. The child starts when the place is ready, and gives it up when it ends. */
   place?: Place;
@@ -250,12 +250,9 @@ export class Child {
     this.finalMessages = [...(this.session?.messages ?? [])];
     this.options.place?.release();
     this.emit();
-    // Keep the session object for the viewer; release its runtime.
-    try {
-      this.session?.dispose();
-    } catch {
-      // Already disposed.
-    }
+    // Not awaited: a slow or hung shutdown handler of an extension must not hold
+    // back the answer. endSession never throws.
+    if (this.session) void endSession(this.session);
   }
 
   /** Steering enters after the child's current turn. */
@@ -270,6 +267,31 @@ export class Child {
     this.abortRequested = true;
     this.options.place?.cancel();
     if (this.session && this.running) await this.session.abort();
+  }
+}
+
+/**
+ * Ends a child session the way pi ends its own: session_shutdown first, then dispose.
+ * dispose() alone marks the extensions' ctx stale without telling them, so an extension
+ * with a timer or a pending promise would call a stale ctx, and that throw can crash pi.
+ * The session object stays readable for the viewer. Never throws.
+ *
+ * This mirrors pi's emitSessionShutdownEvent, which the package does not export.
+ * The reason is "quit": the event has no reason for "a sub-agent ended", and for the
+ * child's extensions its session ends for good, as on quit.
+ */
+async function endSession(session: AgentSession): Promise<void> {
+  try {
+    const runner = session.extensionRunner;
+    // emit() catches and reports the errors of each handler.
+    if (runner.hasHandlers("session_shutdown")) await runner.emit({ type: "session_shutdown", reason: "quit" });
+  } catch {
+    // Dispose anyway.
+  }
+  try {
+    session.dispose();
+  } catch {
+    // Already disposed.
   }
 }
 

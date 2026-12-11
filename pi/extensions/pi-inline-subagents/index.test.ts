@@ -190,6 +190,14 @@ test("a child skips the terminal trackers, by new and old name", () => {
   assert.equal(skipInChild(own, "/repo/.pi/extensions/herdr-session/index.ts"), true);
 });
 
+test("a child skips pi-session-search, as a local folder or an npm package", () => {
+  const own = "/a/pi-inline-subagents";
+  assert.equal(skipInChild(own, "/workspace/pi-session-search"), true);
+  assert.equal(skipInChild(own, "/workspace/pi-session-search/dist/index.js"), true);
+  assert.equal(skipInChild(own, "/home/u/.pi/agent/npm/node_modules/pi-session-search/dist/index.js"), true);
+  assert.equal(skipInChild(own, "/workspace/pi-session-search-extra/index.ts"), false);
+});
+
 test("a child loads other extensions, also ones with a similar folder name", () => {
   const own = "/a/pi-inline-subagents";
   assert.equal(skipInChild(own, "/a/pi-inline-subagents-extra/index.ts"), false);
