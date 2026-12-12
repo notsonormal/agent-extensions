@@ -57,6 +57,12 @@ export function noPlaceText(err: unknown): string {
   return `The sub-agent's run ended, but you ${errorText(err)}. You now run outside the run limit until you end.`;
 }
 
+/** The line a parent gets when its sub-agent's role names tools the parent has not registered; empty when there are none. */
+export function unregisteredToolsText(role: string, names: readonly string[]): string {
+  if (!names.length) return "";
+  return `(Role "${role}" names tools this session has not registered, so the sub-agent does not have them: ${names.join(", ")}.)`;
+}
+
 /**
  * The answer plus the messages sent to the sub-agent while it ran, so the parent
  * knows where an instruction came from: the user in the view, or the parent itself

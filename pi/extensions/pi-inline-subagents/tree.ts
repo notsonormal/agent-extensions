@@ -21,18 +21,75 @@ export interface DescribedNode extends TreeNode {
   readonly status: string;
 }
 
+/** The parent's tools at the moment of the call. */
+export interface ParentTools {
+  /** The tools declared to the parent's model now. */
+  readonly active: readonly string[];
+  /** Every tool registered in the parent, active or not: what a loader such as `web_enable` can switch on. */
+  readonly registered: readonly string[];
+}
+
+/** A tool registered in a session, with the path of the extension that registered it (pi's `sourceInfo.path`). */
+export interface RegisteredTool {
+  readonly name: string;
+  readonly extensionPath: string;
+}
+
 /**
- * The tools of a child at `depth`: the parent's active tools now, narrowed by the
- * role's list when it has one. A child never gets a tool the parent lacks, so a
- * parent in plan mode starts read-only children. The sub-agent tools go to a child
- * below the last level (depth < MAX_DEPTH) whose parent has `subagent`, and whose
- * role, if it lists tools, names `subagent`.
+ * The caller's tools as a child can have them. A child does not load some
+ * extensions (`skipInChild` in `skip.ts`), so their tools leave both sets: a role
+ * that names one then gets the note for unregistered tools, and a child without a
+ * role list does not start with it. `skipped` is the rule the child loads its
+ * extensions by. The sub-agent tools stay: this extension is skipped too, but the
+ * child gets them as `customTools` (toolsForChild decides).
  */
-export function toolsForDepth(parentActive: readonly string[], role: { tools?: string[] } | undefined, depth: number): string[] {
-  const plain = parentActive.filter((name) => !SUBAGENT_TOOLS.includes(name));
-  const tools = role?.tools ? role.tools.filter((name) => plain.includes(name)) : plain;
-  const delegates = depth < MAX_DEPTH && parentActive.includes("subagent") && (!role?.tools || role.tools.includes("subagent"));
-  return delegates ? [...tools, ...SUBAGENT_TOOLS] : tools;
+export function loadableTools(
+  active: readonly string[],
+  registered: readonly RegisteredTool[],
+  skipped: (extensionPath: string) => boolean,
+): ParentTools {
+  const lost = new Set(
+    registered.filter((tool) => !SUBAGENT_TOOLS.includes(tool.name) && skipped(tool.extensionPath)).map((tool) => tool.name),
+  );
+  return {
+    active: active.filter((name) => !lost.has(name)),
+    registered: registered.map((tool) => tool.name).filter((name) => !lost.has(name)),
+  };
+}
+
+/** The tools of a new child. */
+export interface ChildTools {
+  /** The tools the child may register (pi's `tools` allowlist). A loader in the child can switch on only these. */
+  readonly allowed: string[];
+  /** The tools declared to the child's model at its start: a subset of `allowed`. */
+  readonly active: string[];
+  /** Tools the role names that the parent has not registered, so the child cannot get them. */
+  readonly unregistered: string[];
+}
+
+/**
+ * The tools of a child at `depth`.
+ *
+ * - A role that lists tools gets each one the parent has registered, active in the
+ *   parent or not, and they are all active at its start.
+ * - A child without a role list may register every tool the parent has registered,
+ *   and starts with the parent's active tools.
+ * - The sub-agent tools go to a child below the last level (depth < MAX_DEPTH) whose
+ *   parent has `subagent` active, and whose role, if it lists tools, names
+ *   `subagent`. They are allowed and active, or neither.
+ */
+export function toolsForChild(parent: ParentTools, role: { tools?: string[] } | undefined, depth: number): ChildTools {
+  const plain = (names: readonly string[]) => names.filter((name) => !SUBAGENT_TOOLS.includes(name));
+  const registered = new Set(plain([...parent.registered, ...parent.active]));
+  const delegates = depth < MAX_DEPTH && parent.active.includes("subagent") && (!role?.tools || role.tools.includes("subagent"));
+  const withSubagent = (names: Iterable<string>) => [...new Set([...names, ...(delegates ? SUBAGENT_TOOLS : [])])];
+  if (role?.tools) {
+    const named = plain(role.tools);
+    const allowed = withSubagent(named.filter((name) => registered.has(name)));
+    const unregistered = [...new Set(named.filter((name) => !registered.has(name)))];
+    return { allowed, active: [...allowed], unregistered };
+  }
+  return { allowed: withSubagent(registered), active: withSubagent(plain(parent.active)), unregistered: [] };
 }
 
 /** The child of `owner` (undefined: the main session) with this id; undefined for anyone else's. */

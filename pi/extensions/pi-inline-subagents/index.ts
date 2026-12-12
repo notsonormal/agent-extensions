@@ -28,7 +28,7 @@
 //           session folder, with parentSession in its header.
 
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { isKeyRelease, matchesKey, type TUI } from "@earendil-works/pi-tui";
+import { type Component, type EditorComponent, isKeyRelease, matchesKey, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -57,10 +57,18 @@ function skipExtension(resolvedPath: string): boolean {
 
 /** True when pi's main editor has focus and is empty, with no overlay, dialog or autocomplete. */
 function editorReady(tui: TUI): boolean {
-  if ((tui as any).hasOverlayEntries) return false;
-  const focused: any = tui.getFocusedComponent();
-  if (typeof focused?.getText !== "function" || focused.getText() !== "") return false;
-  return !focused.isShowingAutocomplete?.();
+  // The TUI interface does not declare focus or the overlay stack. pi's two screens do
+  // (their base class TuiBase), and pi gives extensions its own pi-tui module.
+  if (!(tui instanceof TuiMainScreen || tui instanceof TuiAltScreen)) return false;
+  if (tui.hasOverlayEntries) return false;
+  const focused = tui.getFocusedComponent();
+  if (!isEditor(focused) || focused.getText() !== "") return false;
+  // pi's Editor has isShowingAutocomplete; the EditorComponent interface does not.
+  return !("isShowingAutocomplete" in focused && typeof focused.isShowingAutocomplete === "function" && focused.isShowingAutocomplete());
+}
+
+function isEditor(component: Component | null): component is EditorComponent {
+  return component !== null && "getText" in component && typeof component.getText === "function";
 }
 
 function describeRoles(roles: Map<string, Role>): string {
@@ -275,6 +283,7 @@ export default function subagents(pi: ExtensionAPI) {
     self: undefined,
     stopsAs: "user",
     activeTools: () => pi.getActiveTools(),
+    registeredTools: () => pi.getAllTools().map((tool) => ({ name: tool.name, extensionPath: tool.sourceInfo.path })),
     thinking: () => pi.getThinkingLevel(),
     get sessionFile() {
       return ui?.sessionManager.getSessionFile();

@@ -10,10 +10,10 @@ import { Type } from "typebox";
 
 import { MAX_RUNNING_JOBS } from "../pi-herdr-delegate/lib.ts";
 import { Child, stopSubtree } from "./child.ts";
-import { childLabel as label, endText, modelId, noPlaceText, type Source, withSteers } from "./format.ts";
+import { childLabel as label, endText, errorText, modelId, noPlaceText, type Source, unregisteredToolsText, withSteers } from "./format.ts";
 import { loadRoles } from "./roles.ts";
 import type { RunLimit } from "./run-limit.ts";
-import { MAX_DEPTH, notOwnChildText, ownChild, toolsForDepth } from "./tree.ts";
+import { loadableTools, MAX_DEPTH, notOwnChildText, ownChild, type RegisteredTool, toolsForChild } from "./tree.ts";
 
 /** Who calls a sub-agent tool: the main session (depth 0) or a sub-agent. */
 export interface Caller {
@@ -22,8 +22,10 @@ export interface Caller {
   readonly self?: Child;
   /** Who a stop through the caller's aborted tool call counts as: the user for the main session (Esc), the parent for a sub-agent. */
   readonly stopsAs: Source;
-  /** The caller's active tools now; a child gets no tool its parent lacks. */
+  /** The caller's active tools now: a child without a role list starts with them. */
   activeTools(): string[];
+  /** Every tool registered in the caller, active or not, with its extension: a child gets no tool outside them. */
+  registeredTools(): RegisteredTool[];
   thinking(): string | undefined;
   /** The caller's session file; the child's file goes in a folder named after it. */
   readonly sessionFile?: string;
@@ -59,6 +61,8 @@ interface RunRequest {
   background: boolean;
   verb: "Started" | "Continued";
   run: () => Promise<string>;
+  /** A line the call's result ends with, such as the role's unregistered tools. */
+  note?: string;
 }
 
 /** What the tool call gives a foreground run: Esc, and live updates of its row. */
@@ -73,7 +77,7 @@ function startDescription(manager: Manager, caller: Caller): string {
   const depth = caller.depth + 1;
   return [
     "Run a task in a separate sub-agent with its own context window. The sub-agent has the same tools and",
-    "project instructions as you unless its role limits them.",
+    "project instructions as you unless its role lists its own tools.",
     depth < MAX_DEPTH
       ? `A sub-agent can start its own sub-agents, up to ${MAX_DEPTH} levels below the main session. The run limit counts every level.`
       : `Your sub-agents are at level ${depth}, the deepest: they cannot start sub-agents.`,
@@ -109,8 +113,8 @@ export function subagentTools(manager: Manager, caller: Caller): ToolDefinition[
       background: Type.Optional(Type.Boolean({ description: "Return at once and deliver the answer later" })),
     }),
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
-      const child = newChild(manager, caller, params, ctx);
-      const request = { child, background: params.background === true, verb: "Started" as const, run: () => child.run() };
+      const { child, note } = newChild(manager, caller, params, ctx);
+      const request = { child, background: params.background === true, verb: "Started" as const, run: () => child.run(), note };
       return runAndAnswer(caller, request, { signal, onUpdate });
     },
   });
@@ -184,7 +188,7 @@ function newChild(
   caller: Caller,
   params: { description: string; task: string; role?: string; model?: string; background?: boolean },
   ctx: ExtensionContext,
-): Child {
+): { child: Child; note: string } {
   const roles = loadRoles(manager.agentDir, ctx.cwd);
   const role = params.role ? roles.get(params.role) : undefined;
   if (params.role && !role) {
@@ -203,7 +207,8 @@ function newChild(
   }
 
   const depth = caller.depth + 1;
-  const tools = toolsForDepth(caller.activeTools(), role, depth);
+  const parent = loadableTools(caller.activeTools(), caller.registeredTools(), (p) => manager.skipExtension(p));
+  const tools = toolsForChild(parent, role, depth);
   const child = new Child({
     id: manager.nextId(),
     parent: caller.self,
@@ -222,10 +227,15 @@ function newChild(
     skipExtensions: (p) => manager.skipExtension(p),
     runLimit: manager.runLimit,
     // The tools and the prompt follow what the child gets, not its level alone (subagentPrompt).
-    subagentTools: tools.includes("subagent") ? (self) => subagentTools(manager, self) : undefined,
+    subagentTools: tools.allowed.includes("subagent") ? (self) => subagentTools(manager, self) : undefined,
   });
   manager.show(child);
-  return child;
+  return { child, note: unregisteredToolsText(child.role, tools.unregistered) };
+}
+
+/** The text with the request's note as its last line, when it has one. */
+function withNote(request: RunRequest, value: string): string {
+  return request.note ? `${value}\n\n${request.note}` : value;
 }
 
 /**
@@ -245,7 +255,7 @@ async function runAndAnswer(caller: Caller, request: RunRequest, call: ToolCall)
     const started = queued
       ? `Queued background sub-agent ${label(child)} at place ${queued} in its provider's queue: at most ${MAX_RUNNING_JOBS} agents of a provider run at once over all pi sessions. It starts when its turn comes.`
       : `${verb} background sub-agent ${label(child)}.`;
-    return text(child, `${started} Its answer will arrive as a message; do not wait or poll for it.`);
+    return text(child, withNote(request, `${started} Its answer will arrive as a message; do not wait or poll for it.`));
   }
 
   const { signal, onUpdate } = call;
@@ -274,15 +284,15 @@ async function runAndAnswer(caller: Caller, request: RunRequest, call: ToolCall)
     }, child.id);
   } catch (err) {
     // No result: prepareRun failed, and its error says why.
-    if (!result) throw err;
+    if (!result) throw new Error(withNote(request, errorText(err)));
     const told = "answer" in result ? result.answer : result.failure;
-    throw new Error(`${told}\n\n(${noPlaceText(err)})`);
+    throw new Error(withNote(request, `${told}\n\n(${noPlaceText(err)})`));
   } finally {
     stop();
     signal?.removeEventListener("abort", onAbort);
   }
   // whileWaiting resolved, so the wait set the result.
   const done = result!;
-  if ("failure" in done) throw new Error(done.failure);
-  return text(child, done.answer);
+  if ("failure" in done) throw new Error(withNote(request, done.failure));
+  return text(child, withNote(request, done.answer));
 }

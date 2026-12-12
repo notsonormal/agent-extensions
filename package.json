@@ -29,6 +29,10 @@
     "typebox": "*"
   },
   "scripts": {
-    "test": "node --test pi/extensions/*/*.test.ts herdr-app/mods/*/test/*.test.js"
+    "test": "node --test pi/extensions/*/*.test.ts herdr-app/mods/*/test/*.test.js && npm run typecheck",
+    "typecheck": "node scripts/typecheck.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
   }
 }

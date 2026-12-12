@@ -63,6 +63,14 @@ The script copies each mod to `~/.config/herdr-app/mods/<name>/` (or
 npm test
 ```
 
-This runs `node --test` over the pi extensions and the mods. Node 22.18 or later
-runs the `.ts` tests without a build step. The parts that import pi or Herdr
-packages are tested by hand; each README says which.
+This runs `node --test` over the pi extensions and the mods, then the type
+check of `pi/`. Node 22.18 or later runs the `.ts` tests without a build step.
+The parts that import pi or Herdr packages are tested by hand; each README says
+which.
+
+The type check (`npm run typecheck`) takes the types of the pi packages from the
+Pi installed on this machine, not from npm, so it needs an installed Pi at
+`~/.pi/agent/install`. It reads the version from
+`~/.pi/agent/install/current-version` and resolves `@earendil-works/*`, `typebox`
+and `@types/node` from that release. Without an installed Pi it prints one line
+and fails.

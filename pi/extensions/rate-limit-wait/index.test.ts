@@ -45,8 +45,7 @@ test("decide waits for the 5h reset when the 5h limit is reached", () => {
 		untilS: NOW + 1060,
 		reason: "5h limit reached",
 	});
-	assert.equal(
-		decide({ capturedAt: NOW, fiveReset: NOW + 100000, fiveStatus: "rejected" }, NOW).untilS,
-		NOW + 5 * 3600 + 15 * 60,
-	);
+	const capped = decide({ capturedAt: NOW, fiveReset: NOW + 100000, fiveStatus: "rejected" }, NOW);
+	if (capped.action !== "wait") throw new Error(`expected a wait decision, got: ${capped.reason}`);
+	assert.equal(capped.untilS, NOW + 5 * 3600 + 15 * 60);
 });

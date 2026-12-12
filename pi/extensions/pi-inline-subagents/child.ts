@@ -32,7 +32,7 @@ import { errorText, formatElapsed, formatTokens, modelId, type Source, type Stee
 import { PlaceHolder } from "./place-holder.ts";
 import type { RunLimit } from "./run-limit.ts";
 import type { Caller } from "./tools.ts";
-import { subagentPrompt, subtreeDeepestFirst } from "./tree.ts";
+import { type ChildTools, type RegisteredTool, subagentPrompt, subtreeDeepestFirst } from "./tree.ts";
 
 export type ChildStatus = "queued" | "starting" | "running" | "done" | "failed" | "aborted";
 
@@ -51,7 +51,8 @@ export interface ChildOptions {
   parentSessionFile?: string;
   model?: Model<any>;
   thinkingLevel?: string;
-  tools?: string[];
+  /** The tools it may register and those active at its start (toolsForChild). */
+  tools: Pick<ChildTools, "allowed" | "active">;
   rolePrompt?: string;
   /** Extension files the child must not load (this extension, terminal trackers, pi-session-search). */
   skipExtensions: (resolvedPath: string) => boolean;
@@ -176,6 +177,10 @@ export class Child implements Caller {
 
   activeTools(): string[] {
     return this.session?.getActiveToolNames() ?? [];
+  }
+
+  registeredTools(): RegisteredTool[] {
+    return this.session?.getAllTools().map((tool) => ({ name: tool.name, extensionPath: tool.sourceInfo.path })) ?? [];
   }
 
   thinking(): string | undefined {
@@ -390,13 +395,18 @@ export class Child implements Caller {
       agentDir: o.agentDir,
       model: o.model,
       thinkingLevel: o.thinkingLevel as any,
-      // The allowlist names the sub-agent tools when this child gets them (toolsForDepth).
-      tools: o.tools,
+      // The allowlist: the tools the child may register, the sub-agent tools included when it gets them (toolsForChild).
+      tools: o.tools.allowed,
       customTools: o.subagentTools?.(this),
       resourceLoader,
       sessionManager,
       settingsManager,
     });
+    // pi activates every allowed tool. The start set is narrower for a child without a
+    // role list, so set it before the extensions start: their session_start handlers
+    // (pi-web-access's, for one) then decide from it, as in the parent. A later tool
+    // refresh activates every allowed tool again (see the README, Tools).
+    session.setActiveToolsByName(o.tools.active);
     await session.bindExtensions({});
     // Every request of the child, summaries included, goes through its own
     // runtime (createAgentSession made one, so the parent's is not touched).

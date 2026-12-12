@@ -17,7 +17,7 @@ import test from "node:test";
 
 import { BackgroundAnswers } from "./answers.ts";
 import { childRequestOptions } from "./cache.ts";
-import { childLabel, endText, errorText, formatElapsed, formatTokens, modelId, noPlaceText, withSteers } from "./format.ts";
+import { childLabel, endText, errorText, formatElapsed, formatTokens, modelId, noPlaceText, unregisteredToolsText, withSteers } from "./format.ts";
 import { LINGER_MS, recentlyDone, viewChildren, widgetRows } from "./listing.ts";
 import { PlaceHolder, type PlaceSource } from "./place-holder.ts";
 import { loadRoles, parseRole } from "./roles.ts";
@@ -31,8 +31,10 @@ import {
   SUBAGENT_TOOLS,
   subagentPrompt,
   subtreeDeepestFirst,
+  loadableTools,
+  type RegisteredTool,
   type TreeNode,
-  toolsForDepth,
+  toolsForChild,
   treeOrder,
 } from "./tree.ts";
 
@@ -40,7 +42,9 @@ import {
 
 test("a child request asks for the short cache unless an option is set", () => {
   assert.deepEqual(childRequestOptions(undefined), { cacheRetention: "short" });
-  assert.deepEqual(childRequestOptions({ maxTokens: 5 }), { maxTokens: 5, cacheRetention: "short" });
+  // Typed as pi's request options are: cacheRetention is one of their optional keys.
+  const options: { maxTokens?: number; cacheRetention?: string } = { maxTokens: 5 };
+  assert.deepEqual(childRequestOptions(options), { maxTokens: 5, cacheRetention: "short" });
   assert.deepEqual(childRequestOptions({ cacheRetention: "none" }), { cacheRetention: "none" });
 });
 
@@ -164,25 +168,105 @@ test("missing role folders give no roles", () => {
 // ── child tools ──────────────────────────────────────────────────────────────
 
 const ALL = ["read", "bash", "edit", "subagent", "subagent_send", "subagent_stop"];
+/** A parent whose active and registered tools are the same. */
+const same = (names: string[]) => ({ active: names, registered: names });
+
+// A fresh Claude parent with pi-web-access in "auto" mode: the loader is active, the web tools
+// are only registered, and so are the built-in ls, find and grep.
+const WEB = ["web_search", "fetch_content", "get_search_content", "source_check"];
+const FRESH_PARENT = {
+  active: ["read", "bash", "edit", "write", "web_enable", "subagent", "subagent_send", "subagent_stop"],
+  registered: ["read", "bash", "edit", "write", "grep", "find", "ls", "web_enable", ...WEB, "subagent", "subagent_send", "subagent_stop"],
+};
+const RESEARCHER = { tools: ["read", "ls", "find", "grep", "bash", ...WEB, "ask_owner"] };
 
 test("a level-1 child keeps the sub-agent tools; a level-2 child has none", () => {
   assert.equal(MAX_DEPTH, 2);
-  assert.deepEqual(toolsForDepth(ALL, undefined, 1), ["read", "bash", "edit", ...SUBAGENT_TOOLS]);
-  assert.deepEqual(toolsForDepth(ALL, undefined, 2), ["read", "bash", "edit"]);
+  assert.deepEqual(toolsForChild(same(ALL), undefined, 1).active, ["read", "bash", "edit", ...SUBAGENT_TOOLS]);
+  assert.deepEqual(toolsForChild(same(ALL), undefined, 1).allowed, ["read", "bash", "edit", ...SUBAGENT_TOOLS]);
+  assert.deepEqual(toolsForChild(same(ALL), undefined, 2).active, ["read", "bash", "edit"]);
+  assert.deepEqual(toolsForChild(same(ALL), undefined, 2).allowed, ["read", "bash", "edit"]);
 });
 
 test("a child gets no sub-agent tools when its parent lacks subagent", () => {
-  assert.deepEqual(toolsForDepth(["read", "bash"], undefined, 1), ["read", "bash"]);
+  assert.deepEqual(toolsForChild(same(["read", "bash"]), undefined, 1).allowed, ["read", "bash"]);
+});
+
+test("a child gets no sub-agent tools when subagent is registered in its parent but not active", () => {
+  const parent = { active: ["read"], registered: ["read", ...SUBAGENT_TOOLS] };
+  assert.deepEqual(toolsForChild(parent, undefined, 1), { allowed: ["read"], active: ["read"], unregistered: [] });
+  assert.deepEqual(toolsForChild(parent, { tools: ["read", "subagent"] }, 1).allowed, ["read"]);
 });
 
 test("a role narrows the parent's tools, and delegates only when it names subagent", () => {
-  assert.deepEqual(toolsForDepth(["read", "bash", "edit", "write", "subagent"], { tools: ["read", "bash"] }, 1), ["read", "bash"]);
-  assert.deepEqual(toolsForDepth(ALL, { tools: ["read", "subagent"] }, 1), ["read", ...SUBAGENT_TOOLS]);
-  assert.deepEqual(toolsForDepth(ALL, { tools: ["read", "subagent"] }, 2), ["read"]);
+  assert.deepEqual(toolsForChild(same(["read", "bash", "edit", "write", "subagent"]), { tools: ["read", "bash"] }, 1).allowed, ["read", "bash"]);
+  assert.deepEqual(toolsForChild(same(ALL), { tools: ["read", "subagent"] }, 1).allowed, ["read", ...SUBAGENT_TOOLS]);
+  assert.deepEqual(toolsForChild(same(ALL), { tools: ["read", "subagent"] }, 1).active, ["read", ...SUBAGENT_TOOLS]);
+  assert.deepEqual(toolsForChild(same(ALL), { tools: ["read", "subagent"] }, 2).allowed, ["read"]);
 });
 
-test("a role never adds a tool the parent lacks (plan mode stays read-only)", () => {
-  assert.deepEqual(toolsForDepth(["read", "bash"], { tools: ["read", "edit", "write", "subagent"] }, 1), ["read"]);
+test("a role gets the tools it names that the parent registered, active in the parent or not", () => {
+  const tools = toolsForChild(FRESH_PARENT, RESEARCHER, 1);
+  assert.deepEqual(tools.allowed, ["read", "ls", "find", "grep", "bash", ...WEB]);
+  assert.deepEqual(tools.active, tools.allowed, "every tool the role gets is active at its start");
+  assert.ok(!tools.allowed.includes("web_enable"), "the role does not name the loader");
+});
+
+test("a child without a role list may register every parent tool and starts with the parent's active ones", () => {
+  const tools = toolsForChild(FRESH_PARENT, undefined, 1);
+  assert.deepEqual(tools.active, ["read", "bash", "edit", "write", "web_enable", ...SUBAGENT_TOOLS]);
+  assert.deepEqual(tools.allowed, ["read", "bash", "edit", "write", "grep", "find", "ls", "web_enable", ...WEB, ...SUBAGENT_TOOLS]);
+  assert.ok(tools.active.every((name) => tools.allowed.includes(name)), "the start set is inside the allowlist");
+  assert.deepEqual(tools.unregistered, []);
+});
+
+test("a role tool the parent has not registered is reported, not given", () => {
+  const tools = toolsForChild(FRESH_PARENT, RESEARCHER, 1);
+  assert.deepEqual(tools.unregistered, ["ask_owner"]);
+  assert.ok(!tools.allowed.includes("ask_owner"));
+  // The sub-agent tools follow the depth rule, so they are never reported as unregistered.
+  assert.deepEqual(toolsForChild(same(["read"]), { tools: ["read", "subagent", "nope", "nope"] }, 1).unregistered, ["nope"]);
+  assert.deepEqual(toolsForChild(FRESH_PARENT, { tools: ["read", "subagent"] }, 2).unregistered, []);
+});
+
+test("the note for unregistered role tools is one line that names them, and empty when there are none", () => {
+  const note = unregisteredToolsText("researcher", ["ask_owner", "foo"]);
+  assert.equal(note.split("\n").length, 1);
+  assert.match(note, /Role "researcher" names tools this session has not registered/);
+  assert.match(note, /: ask_owner, foo\.\)$/);
+  assert.equal(unregisteredToolsText("researcher", []), "");
+});
+
+// A parent with pi-session-search, which a child does not load, and this extension, which it does not load either.
+const OWN = "/repo/pi/extensions/pi-inline-subagents";
+const SEARCH = "/home/u/.pi/agent/npm/node_modules/pi-session-search/dist/index.js";
+const REGISTERED: RegisteredTool[] = [
+  { name: "read", extensionPath: "builtin:read" },
+  { name: "bash", extensionPath: "builtin:bash" },
+  { name: "session_search", extensionPath: SEARCH },
+  { name: "session_list", extensionPath: SEARCH },
+  { name: "web_search", extensionPath: "/home/u/.pi/agent/npm/node_modules/pi-web-access/index.ts" },
+  ...SUBAGENT_TOOLS.map((name) => ({ name, extensionPath: `${OWN}/index.ts` })),
+];
+const skipped = (p: string) => skipInChild(OWN, p);
+
+test("the tools of an extension a child does not load leave the parent's registered and active sets", () => {
+  const parent = loadableTools(["read", "bash", "session_search", ...SUBAGENT_TOOLS], REGISTERED, skipped);
+  assert.deepEqual(parent.registered, ["read", "bash", "web_search", ...SUBAGENT_TOOLS]);
+  assert.deepEqual(parent.active, ["read", "bash", ...SUBAGENT_TOOLS], "the sub-agent tools stay: the child gets them as customTools");
+  // An active name with no registered tool is not the rule's business; toolsForChild handles it.
+  assert.deepEqual(loadableTools(["read", "ghost"], REGISTERED, skipped).active, ["read", "ghost"]);
+});
+
+test("a role tool of an extension a child does not load is reported as unregistered", () => {
+  const parent = loadableTools(["read", "bash", "session_search", ...SUBAGENT_TOOLS], REGISTERED, skipped);
+  const tools = toolsForChild(parent, { tools: ["read", "session_search", "web_search", "subagent"] }, 1);
+  assert.deepEqual(tools.allowed, ["read", "web_search", ...SUBAGENT_TOOLS]);
+  assert.deepEqual(tools.unregistered, ["session_search"]);
+  // A child without a role list does not start with it, though the parent has it active.
+  const plain = toolsForChild(parent, undefined, 1);
+  assert.ok(!plain.allowed.includes("session_search") && !plain.active.includes("session_search"));
+  assert.deepEqual(plain.active, ["read", "bash", ...SUBAGENT_TOOLS]);
 });
 
 // ── tree ─────────────────────────────────────────────────────────────────────
@@ -258,12 +342,12 @@ test("every sub-agent is told how to ask and not to start agents from bash; leve
 });
 
 test("a level-1 sub-agent without the subagent tool is told it cannot start sub-agents", () => {
-  // Its role leaves subagent out, or its parent lacks it: toolsForDepth gives no sub-agent tools.
-  const tools = toolsForDepth(["read", "bash"], undefined, 1);
+  // Its role leaves subagent out, or its parent lacks it: toolsForChild gives no sub-agent tools.
+  const tools = toolsForChild(same(["read", "bash"]), undefined, 1).allowed;
   const prompt = subagentPrompt(1, tools.includes("subagent"));
   assert.match(prompt, /You cannot start sub-agents/);
   assert.doesNotMatch(prompt, /only with the subagent tool/);
-  const narrow = toolsForDepth(ALL, { tools: ["read"] }, 1);
+  const narrow = toolsForChild(same(ALL), { tools: ["read"] }, 1).allowed;
   assert.match(subagentPrompt(1, narrow.includes("subagent")), /You cannot start sub-agents/);
 });
 

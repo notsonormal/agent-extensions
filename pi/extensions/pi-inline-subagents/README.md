@@ -72,9 +72,51 @@ in its system prompt that it cannot start sub-agents.
 - **No agents outside the manager.** Every sub-agent's system prompt says to start
   sub-agents only with `subagent`, never to start `pi` or another agent from bash, and
   never to change permission settings to do so. This is a prompt rule, not a block.
-- **Tools.** A sub-agent gets its parent's active tools at the moment of the call,
-  narrowed by its role's `tools`. A role that lists tools gets the sub-agent tools only
-  when it names `subagent`.
+- **Sub-agent tools.** A role that lists tools gets the sub-agent tools only when it
+  names `subagent`. See Tools for the other tools.
+
+## Tools
+
+A sub-agent's tools come from its parent's tools at the moment of the call
+(`toolsForChild` in `tree.ts`). Pi knows two sets of tools in a session: the
+*registered* tools, which an extension can switch on, and the *active* tools, which
+the model sees. pi-web-access, for one, registers `web_search` and its other web tools
+but keeps only `web_enable` active until the model calls `web_enable`.
+
+| Role | The sub-agent can register | Active at its start |
+|---|---|---|
+| Lists `tools` | Each listed tool that the parent has registered, active or not | All of them |
+| No `tools` line, or no role | Every tool the parent has registered | The parent's active tools |
+
+- So a role that names `web_search`, `ls` or `grep` gets it, even when the parent has
+  not switched it on. A sub-agent without a role list can call a loader such as
+  `web_enable` and get the tools the loader switches on.
+- A listed tool that the parent has not registered at all cannot be given. The
+  result of the `subagent` call then ends with one line that names it.
+- A sub-agent never gets a tool its parent has not registered.
+- A sub-agent does not load some extensions (How it works), pi-session-search for
+  one. Their tools count as not registered in the parent: a role that names
+  `session_search` gets the line above, and a sub-agent without a role list does not
+  start with it (`loadableTools` in `tree.ts`). The tool's extension is pi's
+  `sourceInfo.path`, checked with the rule the child loads its extensions by
+  (`skip.ts`).
+- A continued sub-agent (`subagent_send` to a finished one) keeps the two tool sets
+  of its first start. They do not follow the parent's tools at the time of the
+  message, so a session's tools do not change under it. Each run begins with the
+  first start set, before the child's extensions start (`Child.create` in `child.ts`).
+  This has no automated test: `child.ts` imports pi.
+- The sub-agent tools follow their own rules (Nesting): the level, and `subagent`
+  active in the parent.
+- A role must not list `web_enable` beside the web tools. pi-web-access would then
+  switch the web tools off when the sub-agent starts. List the web tools alone.
+- Pi switches on every tool a session may register when it builds the tool list, and
+  again at each later refresh: when an extension registers a tool after the start, or
+  calls `refreshTools`. The extension sets the start set right after it creates the
+  session, before the sub-agent's extensions start, so their `session_start` handlers
+  see it. For a sub-agent without a role list, a later refresh makes every tool the
+  parent registered active, not only those the parent had active. It never adds a tool
+  outside that set. For a role that lists tools, both sets are the same, so a refresh
+  changes nothing.
 
 ## Run limit
 
@@ -132,9 +174,8 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 - A sub-agent is an `AgentSession` created in the pi process (`createAgentSession`). It
   is not a separate process and has no terminal.
 - It gets the parent's model and thinking level unless its role or the call says
-  otherwise, and the project's `AGENTS.md`. It gets the parent's active tools at the
-  moment of the call, narrowed by the role's `tools`. It never gets a tool the parent
-  does not have, so a parent in plan mode starts read-only children.
+  otherwise, and the project's `AGENTS.md`. Its tools come from the parent's
+  registered and active tools at the moment of the call (see Tools).
 - Role files are read again on each call, so an edited role needs no restart.
 - Its requests ask for the 5-minute prompt cache, even when the shell exports
   `PI_CACHE_RETENTION=long` for the main agent. A sub-agent has no long pauses, so the
@@ -184,7 +225,7 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 |---|---|
 | `index.ts` | The manager: records and display list, the main session as a caller, background delivery, widget keys, terminal status, `alt+a` and `/agents` |
 | `tools.ts` | `subagent`, `subagent_send` and `subagent_stop`, made for one caller (the main session or a sub-agent) |
-| `tree.ts` | Depth limit, tools by level, ownership, stop order, tree order and the sub-agent prompt (pure, no pi imports) |
+| `tree.ts` | Depth limit, the tools of a new sub-agent (without those of extensions it does not load), ownership, stop order, tree order and the sub-agent prompt (pure, no pi imports) |
 | `widget.ts` | The list below the editor |
 | `child.ts` | One sub-agent: session creation, run loop with background answers, continue, steer, stop of a subtree |
 | `place-holder.ts` | A sub-agent's place in the run limit over its runs: given up during waits, claimed back after (no pi imports) |
@@ -209,5 +250,8 @@ Plain node cannot load pi's packages here, so only the pure modules have
 automated tests. The wait-and-claim-back protocol and the per-run answers are pure
 modules for that reason, and their tests run the real code. Nesting, the run loop with background answers and `subagent_send`
 were tested with `pi -p` (main → level 1 → a foreground and a background level 2,
-then a continue of level 1). The tool, the view, the widget and the terminal status were tested by
+then a continue of level 1). The tool sets of a sub-agent (Tools) were checked against pi
+1.8.0 and pi-web-access 0.48.0 in an in-memory session that loaded only pi-web-access:
+a role with the web tools has them active, and a sub-agent without a role list starts
+with `web_enable` only and gets the web tools from it. The tool, the view, the widget and the terminal status were tested by
 hand in a pi window driven with `hc`.

@@ -125,7 +125,7 @@ export class SubagentViewer implements Component {
   }
   private input: Input;
   private transcript?: Container;
-  private rows?: { width: number; lines: string[] };
+  private rows?: { width: number; lines: readonly string[] };
   private streaming: any;
   private offset = 0;
   private follow = true;
@@ -195,7 +195,7 @@ export class SubagentViewer implements Component {
     return this.height() - CHROME_ROWS;
   }
 
-  private lines(width: number): string[] {
+  private lines(width: number): readonly string[] {
     if (!this.rows || this.rows.width !== width) {
       this.transcript ??= buildTranscript(this.child, this.streaming, this.o.tui, this.o.cwd, this.expanded);
       this.rows = { width, lines: this.transcript.render(width) };
