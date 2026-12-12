@@ -1,11 +1,13 @@
 // Tests of the pi-inline-subagents parts that do not need pi: role files, the
-// child's tool set, text formats, skipped extensions, the list selection keys,
-// which children the widget and the view list, and the run limit.
+// tree of sub-agents (tools by level, ownership, stop order, tree order), text
+// formats, skipped extensions, the list selection keys, which children the widget
+// and the view list, the run limit, a sub-agent's place in it across waits
+// (PlaceHolder), and the background answers of a sub-agent's run.
 // Run with:
 // node --test pi/extensions/pi-inline-subagents/index.test.ts
 //
-// index.ts, child.ts, viewer.ts and widget.ts import pi's packages, which plain
-// node cannot load from this repo. Those parts were tested by hand in a pi window.
+// index.ts, child.ts, tools.ts, viewer.ts and widget.ts import pi's packages, which
+// plain node cannot load from this repo. Those parts were tested by hand in pi.
 
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -13,13 +15,26 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 
+import { BackgroundAnswers } from "./answers.ts";
 import { childRequestOptions } from "./cache.ts";
-import { errorText, formatElapsed, formatTokens } from "./format.ts";
+import { childLabel, endText, errorText, formatElapsed, formatTokens, modelId, noPlaceText, withSteers } from "./format.ts";
 import { LINGER_MS, recentlyDone, viewChildren, widgetRows } from "./listing.ts";
-import { childTools, loadRoles, parseRole } from "./roles.ts";
+import { PlaceHolder, type PlaceSource } from "./place-holder.ts";
+import { loadRoles, parseRole } from "./roles.ts";
 import { type Place, RunLimit } from "./run-limit.ts";
 import { selectKey } from "./selection.ts";
 import { skipInChild } from "./skip.ts";
+import {
+  MAX_DEPTH,
+  notOwnChildText,
+  ownChild,
+  SUBAGENT_TOOLS,
+  subagentPrompt,
+  subtreeDeepestFirst,
+  type TreeNode,
+  toolsForDepth,
+  treeOrder,
+} from "./tree.ts";
 
 // ── cache ────────────────────────────────────────────────────────────────────
 
@@ -60,6 +75,19 @@ test("the view lists running and recently finished children, and keeps the open 
   const list = [kid("run", "running"), kid("ok", "done", 1), kid("bad", "failed", 1), old, kid("hidden", "done", 1, true)];
   assert.deepEqual(names(viewChildren(list, NOW)), ["run", "ok", "bad"]);
   assert.deepEqual(names(viewChildren(list, NOW, old)), ["run", "ok", "bad", "old"]);
+});
+
+test("a parent stays listed while a kid runs, so the kid is never shown alone", () => {
+  const running = kid("kid", "running");
+  const parent = { ...kid("parent", "done", LINGER_MS + 5), kids: [running] };
+  const gone = { ...kid("gone", "done", LINGER_MS + 5), kids: [kid("old", "done", LINGER_MS + 5)] };
+  assert.deepEqual(names(viewChildren([parent, running, gone], NOW)), ["parent", "kid"]);
+  assert.deepEqual(names(widgetRows([parent, running, gone], NOW)), ["parent", "kid"]);
+  // A kid two levels down keeps both above it.
+  const deep = kid("deep", "running");
+  const middle = { ...kid("middle", "done", LINGER_MS + 5), kids: [deep] };
+  const top = { ...kid("top", "done", LINGER_MS + 5), kids: [middle] };
+  assert.deepEqual(names(viewChildren([top, middle, deep], NOW)), ["top", "middle", "deep"]);
 });
 
 // ── roles ────────────────────────────────────────────────────────────────────
@@ -135,16 +163,108 @@ test("missing role folders give no roles", () => {
 
 // ── child tools ──────────────────────────────────────────────────────────────
 
-test("without a role a child gets the parent's active tools, without subagent", () => {
-  assert.deepEqual(childTools(["read", "bash", "subagent", "edit"]), ["read", "bash", "edit"]);
+const ALL = ["read", "bash", "edit", "subagent", "subagent_send", "subagent_stop"];
+
+test("a level-1 child keeps the sub-agent tools; a level-2 child has none", () => {
+  assert.equal(MAX_DEPTH, 2);
+  assert.deepEqual(toolsForDepth(ALL, undefined, 1), ["read", "bash", "edit", ...SUBAGENT_TOOLS]);
+  assert.deepEqual(toolsForDepth(ALL, undefined, 2), ["read", "bash", "edit"]);
 });
 
-test("a role narrows the parent's tools", () => {
-  assert.deepEqual(childTools(["read", "bash", "edit", "write"], { tools: ["read", "bash"] }), ["read", "bash"]);
+test("a child gets no sub-agent tools when its parent lacks subagent", () => {
+  assert.deepEqual(toolsForDepth(["read", "bash"], undefined, 1), ["read", "bash"]);
+});
+
+test("a role narrows the parent's tools, and delegates only when it names subagent", () => {
+  assert.deepEqual(toolsForDepth(["read", "bash", "edit", "write", "subagent"], { tools: ["read", "bash"] }, 1), ["read", "bash"]);
+  assert.deepEqual(toolsForDepth(ALL, { tools: ["read", "subagent"] }, 1), ["read", ...SUBAGENT_TOOLS]);
+  assert.deepEqual(toolsForDepth(ALL, { tools: ["read", "subagent"] }, 2), ["read"]);
 });
 
 test("a role never adds a tool the parent lacks (plan mode stays read-only)", () => {
-  assert.deepEqual(childTools(["read", "bash"], { tools: ["read", "edit", "write", "subagent"] }), ["read"]);
+  assert.deepEqual(toolsForDepth(["read", "bash"], { tools: ["read", "edit", "write", "subagent"] }, 1), ["read"]);
+});
+
+// ── tree ─────────────────────────────────────────────────────────────────────
+
+interface Node extends TreeNode {
+  id: string;
+  parent?: Node;
+  kids: Node[];
+  description: string;
+  status: string;
+}
+
+function node(id: string, parent?: Node, status = "running"): Node {
+  const n: Node = { id, parent, kids: [], description: `task ${id}`, status };
+  parent?.kids.push(n);
+  return n;
+}
+
+// main → a1 → (a2 → a4), a3; main → a5
+function tree() {
+  const a1 = node("a1");
+  const a2 = node("a2", a1);
+  const a3 = node("a3", a1, "done");
+  const a4 = node("a4", a2);
+  const a5 = node("a5");
+  const records = new Map([a1, a2, a3, a4, a5].map((n) => [n.id, n]));
+  return { a1, a2, a3, a4, a5, records };
+}
+const ids = (list: { id: string }[]) => list.map((n) => n.id);
+
+test("a caller owns only its own children", () => {
+  const { a1, a2, a3, a5, records } = tree();
+  assert.equal(ownChild(records, undefined, "a1"), a1);
+  assert.equal(ownChild(records, a1, "a2"), a2);
+  assert.equal(ownChild(records, a1, "a3"), a3);
+  assert.equal(ownChild(records, a2, "a3"), undefined, "a sibling's id");
+  assert.equal(ownChild(records, a1, "a4"), undefined, "a grandchild's id");
+  assert.equal(ownChild(records, a2, "a1"), undefined, "the parent's id");
+  assert.equal(ownChild(records, undefined, "a2"), undefined, "the main session's grandchild");
+  assert.equal(ownChild(records, a1, "a9"), undefined, "an unknown id");
+  assert.equal(ownChild(records, a5, "a2"), undefined, "a cousin");
+});
+
+test("the error for a wrong id lists the caller's own children", () => {
+  const { a1, records } = tree();
+  const text = notOwnChildText(records, a1, "a4");
+  assert.match(text, /"a4" is not a sub-agent you started/);
+  assert.match(text, /- a2: task a2 \(running\)\n- a3: task a3 \(done\)$/);
+  assert.match(notOwnChildText(records, records.get("a4"), "a1"), /\(none\)$/);
+});
+
+test("a subtree stops the deepest first", () => {
+  const { a1, a5 } = tree();
+  assert.deepEqual(ids(subtreeDeepestFirst(a1)), ["a4", "a2", "a3", "a1"]);
+  assert.deepEqual(ids(subtreeDeepestFirst(a5)), ["a5"]);
+});
+
+test("the lists follow the tree, a kid after its parent", () => {
+  const { a1, a2, a3, a4, a5 } = tree();
+  assert.deepEqual(ids(treeOrder([a1, a5, a2, a3, a4])), ["a1", "a2", "a4", "a3", "a5"]);
+  // A kid whose parent left the list leads its own branch.
+  assert.deepEqual(ids(treeOrder([a4, a5])), ["a4", "a5"]);
+});
+
+test("every sub-agent is told how to ask and not to start agents from bash; level 2 cannot delegate", () => {
+  for (const [depth, delegates] of [[1, true], [1, false], [2, false]] as const) {
+    assert.match(subagentPrompt(depth, delegates), /finish with the question as your answer/);
+    assert.match(subagentPrompt(depth, delegates), /Never start pi or another agent from bash/);
+  }
+  assert.match(subagentPrompt(1, true), /only with the subagent tool/);
+  assert.match(subagentPrompt(1, true), /level 2 and cannot start sub-agents/);
+  assert.match(subagentPrompt(2, false), /You cannot start sub-agents. Do the work yourself/);
+});
+
+test("a level-1 sub-agent without the subagent tool is told it cannot start sub-agents", () => {
+  // Its role leaves subagent out, or its parent lacks it: toolsForDepth gives no sub-agent tools.
+  const tools = toolsForDepth(["read", "bash"], undefined, 1);
+  const prompt = subagentPrompt(1, tools.includes("subagent"));
+  assert.match(prompt, /You cannot start sub-agents/);
+  assert.doesNotMatch(prompt, /only with the subagent tool/);
+  const narrow = toolsForDepth(ALL, { tools: ["read"] }, 1);
+  assert.match(subagentPrompt(1, narrow.includes("subagent")), /You cannot start sub-agents/);
 });
 
 // ── formats ──────────────────────────────────────────────────────────────────
@@ -168,6 +288,42 @@ test("elapsed time is seconds under a minute, then minutes and padded seconds", 
   assert.equal(formatElapsed(59_400), "59s");
   assert.equal(formatElapsed(60_000), "1m00s");
   assert.equal(formatElapsed(185_000), "3m05s");
+});
+
+test("steers are labelled by who sent them", () => {
+  assert.equal(withSteers("answer", []), "answer");
+  const text = withSteers("answer", [
+    { from: "user", text: "look in src" },
+    { from: "parent", text: "skip tests" },
+  ]);
+  assert.equal(
+    text,
+    "answer\n\n(The user steered this sub-agent directly while it ran:\n- look in src)" +
+      "\n\n(It got these messages you sent with subagent_send while it ran:\n- skip tests)",
+  );
+  assert.doesNotMatch(withSteers("a", [{ from: "parent", text: "x" }]), /user/);
+});
+
+test("a run that failed or was stopped is told by who stopped it", () => {
+  const run = { id: "a3", role: "scout", description: "find it" };
+  assert.equal(childLabel(run), "a3 scout · find it");
+  assert.equal(endText({ ...run, status: "failed", error: "boom" }, false), "Sub-agent a3 scout · find it failed: boom");
+  assert.equal(
+    endText({ ...run, status: "aborted", stoppedBy: "user" }, true),
+    "Background sub-agent a3 scout · find it was stopped by the user before it finished. It gave no answer.",
+  );
+  assert.equal(
+    endText({ ...run, status: "aborted", stoppedBy: "parent" }, false),
+    "Sub-agent a3 scout · find it was stopped before it finished. It gave no answer.",
+  );
+});
+
+test("a model is named provider/id, and a lost place is told to the parent", () => {
+  assert.equal(modelId({ provider: "go", id: "x-1" }), "go/x-1");
+  assert.equal(
+    noPlaceText(new Error("could not claim a place in the run limit again: lock")),
+    "The sub-agent's run ended, but you could not claim a place in the run limit again: lock. You now run outside the run limit until you end.",
+  );
 });
 
 test("errorText gives the message of an Error and the text of anything else", () => {
@@ -347,4 +503,307 @@ test("a failed claim leaves no folder behind", async () => {
   utimesSync(lock, 0, 0);
   await assert.rejects(limit.enter("scout", "go/x"));
   assert.deepEqual(folders(root), []);
+});
+
+test("a place claimed again with its old queuedAt is first in the queue", async () => {
+  const root = limitRoot();
+  const limit = newLimit(root);
+  const running = await enterMany(limit, 5);
+  const newer = await limit.enter("scout", "go/x");
+  assert.equal(newer.queued, 1);
+  const back = await limit.enter("scout", "go/x", newer.queuedAt - 1000);
+  assert.equal(back.queued, 1);
+  assert.equal(back.queuedAt, newer.queuedAt - 1000);
+  await limit.drain();
+  assert.equal(newer.queued, 2);
+  running[0].release();
+  assert.equal(await ready(back), true);
+  await limit.drain();
+  assert.equal(newer.queued, 1);
+  for (const p of [...running.slice(1), back, newer]) p.release();
+  assert.deepEqual(folders(root), []);
+});
+
+// ── a sub-agent's place across waits (PlaceHolder) ───────────────────────────
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** A run limit with no limit, whose claims can be held back, to order a race by hand. */
+class FakeLimit implements PlaceSource {
+  readonly live = new Set<Place>();
+  enters = 0;
+  /** When set, a claim waits until open() lets it through. */
+  gated = false;
+  failNext?: Error;
+  private held: (() => void)[] = [];
+
+  enter(_role: string, _model: string, queuedAt = Date.now()): Promise<Place> {
+    this.enters++;
+    if (this.failNext) {
+      const err = this.failNext;
+      this.failNext = undefined;
+      return Promise.reject(err);
+    }
+    const make = (): Place => {
+      const place: Place = { queuedAt, ready: Promise.resolve(), cancel: () => {}, release: () => void this.live.delete(place) };
+      this.live.add(place);
+      return place;
+    };
+    if (!this.gated) return Promise.resolve(make());
+    return new Promise((resolve) => this.held.push(() => resolve(make())));
+  }
+
+  /** Lets the held claims through. */
+  open(): void {
+    this.gated = false;
+    for (const go of this.held.splice(0)) go();
+  }
+}
+
+/** A wait the test ends by hand. */
+function handWait() {
+  let end!: () => void;
+  const done = new Promise<void>((resolve) => (end = resolve));
+  return { wait: () => done, end };
+}
+
+test("a wait that ends while a claim is in flight keeps one place and leaks none", async () => {
+  const limit = new FakeLimit();
+  const holder = new PlaceHolder(limit, "parent", "go/x", () => {});
+  await holder.begin();
+  const a = handWait();
+  const waitA = holder.whileWaiting(a.wait);
+  assert.equal(limit.live.size, 0, "the place goes at the first wait");
+  // A ends; its claim back waits in enter.
+  limit.gated = true;
+  a.end();
+  await tick();
+  assert.equal(limit.enters, 2);
+  // A second wait starts and ends while that claim is still in flight.
+  const waitB = holder.whileWaiting(async () => "b");
+  await tick();
+  limit.open();
+  await Promise.all([waitA, waitB]);
+  assert.equal(limit.enters, 2, "the second claim saw the place of the first and claimed none");
+  assert.equal(limit.live.size, 1);
+  assert.equal(holder.holding, true);
+  holder.end();
+  assert.equal(limit.live.size, 0);
+});
+
+test("a claim that comes back while another wait runs gives its place up again", async () => {
+  const limit = new FakeLimit();
+  const holder = new PlaceHolder(limit, "parent", "go/x", () => {});
+  await holder.begin();
+  const a = handWait();
+  const waitA = holder.whileWaiting(a.wait);
+  limit.gated = true;
+  a.end();
+  await tick();
+  const b = handWait();
+  const waitB = holder.whileWaiting(b.wait);
+  limit.open();
+  await waitA;
+  assert.equal(limit.live.size, 0, "no place while B waits");
+  b.end();
+  await waitB;
+  assert.equal(limit.live.size, 1);
+  holder.end();
+  assert.equal(limit.live.size, 0);
+});
+
+test("parallel waits give the place up at the first and claim it back after the last", async () => {
+  const limit = new FakeLimit();
+  const holder = new PlaceHolder(limit, "parent", "go/x", () => {});
+  await holder.begin();
+  const a = handWait();
+  const b = handWait();
+  const waits = [holder.whileWaiting(a.wait), holder.whileWaiting(b.wait)];
+  a.end();
+  await waits[0];
+  assert.equal(limit.live.size, 0, "B still waits");
+  b.end();
+  await waits[1];
+  assert.equal(limit.live.size, 1);
+  assert.equal(limit.enters, 2);
+  holder.end();
+});
+
+test("a run stopped while it claims its place holds none", async () => {
+  const limit = new FakeLimit();
+  const holder = new PlaceHolder(limit, "child", "go/x", () => {});
+  limit.gated = true;
+  const begun = holder.begin();
+  await tick();
+  holder.stop();
+  limit.open();
+  assert.equal(await begun, undefined);
+  assert.equal(holder.holding, false);
+  assert.equal(limit.live.size, 0);
+  await holder.ready();
+});
+
+test("a stop while the claim back queues gives the queued place up", async () => {
+  const root = limitRoot();
+  const limit = newLimit(root);
+  const holder = new PlaceHolder(limit, "parent", "go/x", () => {});
+  await holder.begin();
+  let others: Place[] = [];
+  const waited = holder.whileWaiting(async () => {
+    others = await enterMany(limit, 5);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(folders(root).length, 6, "the claim back queues behind the five");
+  holder.stop();
+  await waited;
+  assert.equal(holder.holding, false);
+  assert.equal(folders(root).length, 5);
+  for (const p of others) p.release();
+  assert.deepEqual(folders(root), []);
+});
+
+test("a claim back reports its queue place, and that it got the place", async () => {
+  const root = limitRoot();
+  const limit = newLimit(root);
+  const reports: (number | undefined)[] = [];
+  const holder = new PlaceHolder(limit, "parent", "go/x", (queued) => reports.push(queued));
+  await holder.begin();
+  let others: Place[] = [];
+  const waited = holder.whileWaiting(async () => {
+    others = await enterMany(limit, 5);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  others[0].release();
+  await waited;
+  assert.deepEqual(reports, [1, undefined]);
+  // A claim back that does not queue reports too, so the row leaves "waiting for …" at once.
+  holder.end();
+  await holder.begin();
+  others[1].release();
+  await holder.whileWaiting(async () => {});
+  assert.deepEqual(reports, [1, undefined, undefined]);
+  holder.end();
+  for (const p of others.slice(2)) p.release();
+  assert.deepEqual(folders(root), []);
+});
+
+test("a failed claim back is an error of the wait, unless the wait failed itself", async () => {
+  const limit = new FakeLimit();
+  const holder = new PlaceHolder(limit, "parent", "go/x", () => {});
+  await holder.begin();
+  limit.failNext = new Error("lock");
+  await assert.rejects(holder.whileWaiting(async () => "answer"), /could not claim a place in the run limit again: lock/);
+  assert.equal(holder.holding, false);
+  limit.failNext = new Error("lock");
+  await assert.rejects(
+    holder.whileWaiting(async () => {
+      throw new Error("the child failed");
+    }),
+    /the child failed/,
+  );
+  // The next wait claims normally.
+  await holder.whileWaiting(async () => {});
+  assert.equal(limit.live.size, 1);
+  holder.end();
+});
+
+test("a wait of an ended run does not claim a place in the next run", async () => {
+  const limit = new FakeLimit();
+  const holder = new PlaceHolder(limit, "parent", "go/x", () => {});
+  await holder.begin();
+  const old = handWait();
+  const oldWait = holder.whileWaiting(old.wait);
+  holder.end();
+  await holder.begin();
+  old.end();
+  await oldWait;
+  assert.equal(limit.live.size, 1, "only the new run's place");
+  // The count of the new run's waits is its own.
+  await holder.whileWaiting(async () => {});
+  assert.equal(limit.live.size, 1);
+  holder.end();
+  assert.equal(limit.live.size, 0);
+});
+
+test("a child without a model takes no place", async () => {
+  const limit = new FakeLimit();
+  const holder = new PlaceHolder(limit, "child", undefined, () => {});
+  assert.equal(await holder.begin(), undefined);
+  await holder.whileWaiting(async () => {});
+  assert.equal(limit.enters, 0);
+});
+
+test("parents that give their place up around their children cannot deadlock the limit", async () => {
+  const root = limitRoot();
+  // Another process holds 3 of the 5 places for the whole test, so two parents fill the rest.
+  for (let i = 0; i < 3; i++) writeJob(root, `other${i}`, { provider: "go" });
+  const limit = newLimit(root);
+  const finished: string[] = [];
+  const kid = async (name: string) => {
+    const place = await limit.enter("kid", "go/x");
+    assert.equal(await ready(place, 5000), true, `${name} got no place`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    place.release();
+    finished.push(name);
+  };
+  // Each parent runs two children in parallel, as two foreground calls in one message.
+  const parent = async (name: string) => {
+    const holder = new PlaceHolder(limit, "parent", "go/x", () => {});
+    assert.equal(await holder.begin(), undefined);
+    await Promise.all([holder.whileWaiting(() => kid(`${name}-k1`)), holder.whileWaiting(() => kid(`${name}-k2`))]);
+    await holder.ready();
+    assert.equal(holder.holding, true);
+    holder.end();
+    finished.push(name);
+  };
+  await Promise.all([parent("p1"), parent("p2")]);
+  assert.deepEqual([...finished].sort(), ["p1", "p1-k1", "p1-k2", "p2", "p2-k1", "p2-k2"]);
+  assert.deepEqual(folders(root).sort(), ["other0", "other1", "other2"]);
+});
+
+// ── background answers of a sub-agent's run ─────────────────────────────────
+
+test("a run waits for its background answers and gets the ones with text", async () => {
+  const box = new BackgroundAnswers();
+  box.reset();
+  let answer!: (text: string | undefined) => void;
+  box.expect(new Promise((resolve) => (answer = resolve)));
+  box.expect(Promise.resolve(undefined));
+  await tick();
+  assert.equal(box.pending, true);
+  const next = box.next();
+  answer("a2 finished");
+  await next;
+  assert.equal(box.pending, false);
+  assert.deepEqual(box.take(), ["a2 finished"]);
+  assert.deepEqual(box.take(), []);
+  await box.next();
+});
+
+test("an answer of an earlier run neither keeps the new run waiting nor enters it", async () => {
+  const box = new BackgroundAnswers();
+  let late!: (text: string) => void;
+  box.expect(new Promise((resolve) => (late = resolve)));
+  // The run failed and was continued before the stopped kid's answer settled.
+  box.reset();
+  assert.equal(box.pending, false);
+  let fresh!: (text: string) => void;
+  box.expect(new Promise((resolve) => (fresh = resolve)));
+  late("Background sub-agent a2 failed: aborted");
+  await tick();
+  assert.equal(box.pending, true, "the old answer did not count down the new run's");
+  assert.deepEqual(box.take(), []);
+  fresh("a4 finished");
+  await tick();
+  assert.equal(box.pending, false);
+  assert.deepEqual(box.take(), ["a4 finished"]);
+});
+
+test("a reset wakes a run that waits for answers", async () => {
+  const box = new BackgroundAnswers();
+  box.expect(new Promise(() => {}));
+  const next = box.next();
+  box.reset();
+  await next;
+  assert.equal(box.pending, false);
 });

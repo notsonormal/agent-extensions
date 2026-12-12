@@ -7,6 +7,7 @@
 // selects the first row, ↑/↓ move, Enter opens the view, x stops a running child
 // or hides a finished one, Esc leaves. In fullscreen mode a click opens a row.
 // index.ts owns the key handling (a terminal input listener); this file draws.
+// The rows come in tree order, and a kid is indented under its parent.
 
 import { type Component, truncateToWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
 
@@ -40,7 +41,8 @@ export function rowText(child: Child, theme: any): { name: string; info: string 
     child.contextLabel,
     child.elapsed,
   ].filter(Boolean);
-  return { name: `${mark} ${child.role} · ${child.description}`, info: info.join(" · ") };
+  const indent = child.depth > 1 ? `${"  ".repeat(child.depth - 2)}└ ` : "";
+  return { name: `${indent}${mark} ${child.id} ${child.role} · ${child.description}`, info: info.join(" · ") };
 }
 
 export class SubagentWidget implements Component {

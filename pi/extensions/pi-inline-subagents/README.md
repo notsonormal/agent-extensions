@@ -10,13 +10,14 @@ register a `subagent` tool.
 | What | How |
 |---|---|
 | Start a sub-agent | The model calls the `subagent` tool: `description`, `task`, optional `role`, `model` (`provider/id`), `background` |
-| Foreground | The tool call waits and returns the sub-agent's final answer |
+| Foreground | The tool call waits and returns the sub-agent's final answer and its id (`a3`) |
 | Background | The call returns at once. The answer arrives later as a `subagent-result` message, which starts a turn if pi is idle |
 | Watch | `alt+a` or `/agents` opens the newest sub-agent full screen |
 | Pick from the list | `↓` on an empty input selects a row · `↑`/`↓` move · `Enter` watches · `x` stops a running sub-agent or hides a finished row · `Esc` or any other key goes back to the input. In fullscreen mode a click on a row watches it |
 | In the view | `PgUp`/`PgDn`, `↑`/`↓` or the wheel scroll · `Tab`/`Shift+Tab` switch sub-agent · `ctrl+o` expands tool output · type and `Enter` to steer (running only) · `Esc` back |
 | Run limit | At most 5 sub-agents per provider run at once, counted over every pi process on the machine, delegates of [`pi-herdr-delegate`](../pi-herdr-delegate/) included. The rest wait in the queue of their provider, oldest first, and their row says `queued · place N` |
-| Stop | `x` in the list (a waiting sub-agent too), or `Esc` in the main conversation for a foreground sub-agent. All sub-agents stop when the pi session ends |
+| Message or continue | The model calls `subagent_send`: `id`, `message`, optional `background`. A running sub-agent gets the message after its current step. A finished one is continued in its own conversation |
+| Stop | `x` in the list (a waiting sub-agent too), `Esc` in the main conversation for a foreground sub-agent, or the model calls `subagent_stop` with the id. Each stops the sub-agent and every sub-agent under it. All sub-agents stop when the pi session ends |
 
 A widget below the editor lists running sub-agents, and for 30 seconds those that
 failed or were stopped. A sub-agent that succeeds leaves the widget at once, and a hint
@@ -25,11 +26,55 @@ those that finished in the last 30 seconds. An older one leaves both lists and i
 messages are freed. Its session file stays on disk. The view stays open when its
 sub-agent finishes, and that sub-agent stays listed until you close the view. These
 rules follow Claude Code's agent panel and `/tasks` list (`listing.ts`).
-Each row shows role, description, model, current tool, tool count, context size and
-run time. The view's top row shows role, description, current tool, tool count, run
+Each row shows id, role, description, model, current tool, tool count, context size and
+run time. A sub-agent's sub-agents are indented under it, in both lists. A parent stays listed
+while one of its sub-agents is listed. The view's top row shows id, role, description,
+the parent's id, current tool, tool count, run
 time, foreground or background, and position. Below the steer input, one row uses the
 format of pi's own footer: tokens, cost and context on the left, `(provider) model •
 thinking` on the right.
+
+## Nesting
+
+A sub-agent can start its own sub-agents, down to 2 levels below the main session.
+The main session's sub-agents are level 1, theirs are level 2. Level 2 gets no
+sub-agent tools. The limit is `MAX_DEPTH` in `tree.ts`. A sub-agent without the
+`subagent` tool (level 2, or level 1 when its role or its parent leaves it out) is told
+in its system prompt that it cannot start sub-agents.
+
+| Tool | Does | Who has it |
+|---|---|---|
+| `subagent` | Starts a sub-agent, foreground or background | Main session and level 1 |
+| `subagent_send` | Steers a running sub-agent, or continues a finished one with a new message | Main session and level 1 |
+| `subagent_stop` | Stops a sub-agent and every sub-agent under it | Main session and level 1 |
+
+- **One manager.** The main session's extension owns every sub-agent at every level:
+  one list, one id counter (ids are unique over the whole tree), one run limit. A
+  sub-agent does not load this extension. It gets the three tools from its parent as
+  `customTools`, and they call back into the same manager (`tools.ts`).
+- **Control goes down, answers go up.** An agent can message and stop only the
+  sub-agents it started itself. Another id gives an error that lists its own. A
+  sub-agent never messages its parent. If it needs an answer, it finishes with the
+  question as its answer, and the parent continues it with `subagent_send`.
+- **Continue.** `subagent_send` to a finished sub-agent opens its session file again,
+  with the same model, tools and role, and sends the message. Run time, tool count
+  and cost add to the earlier ones. It is listed again in the widget and the view. A
+  sub-agent without a session file (the parent has none), or whose file is missing or
+  unreadable, cannot be continued: the call fails and the sub-agent stays as it was.
+- **Background at every level.** A level-1 sub-agent can start background
+  sub-agents. It does not finish while their answers are still to come. Each answer
+  enters its conversation as a `subagent-result` message and starts a turn. An answer
+  counts only for the run that started its sub-agent, so an answer that comes after a
+  failed run does not enter a continue of it (`answers.ts`).
+- **Who sent what.** A message sent with `subagent_send` while the sub-agent ran is
+  reported with its answer as the parent's own message. Steering typed in the view is
+  reported as the user's.
+- **No agents outside the manager.** Every sub-agent's system prompt says to start
+  sub-agents only with `subagent`, never to start `pi` or another agent from bash, and
+  never to change permission settings to do so. This is a prompt rule, not a block.
+- **Tools.** A sub-agent gets its parent's active tools at the moment of the call,
+  narrowed by its role's `tools`. A role that lists tools gets the sub-agent tools only
+  when it names `subagent`.
 
 ## Run limit
 
@@ -50,6 +95,20 @@ places (`run-limit.ts`). Each sub-agent writes a job folder
   process, so a later process that gets the same pid does not keep the place taken.
 - A sub-agent takes no place when neither the parent, its role nor the call names a
   model, because pi picks the model inside the child.
+- **The wait rule.** The limit counts every level. A sub-agent gives its place up while
+  it waits on its own sub-agents: during a foreground `subagent` or `subagent_send`
+  call, and while it waits for background answers. Its row then says `waiting for a3`.
+  When the wait ends, it claims a place again with the time it first queued, so it is
+  first in its provider's queue (`queued · place N` if the provider is full). Once it
+  has the place, its row says `running` until its next step. With parallel waits, the
+  place goes at the first and comes back after the last, and claims run one at a time,
+  so a sub-agent never holds two places (`place-holder.ts`). A sub-agent at the bottom
+  of the tree never waits on others, so the tree always finishes and cannot deadlock
+  on the limit.
+- If the claim back fails (the lock cannot be taken), the parent still gets its
+  sub-agent's answer, with a note that it now runs outside the run limit.
+- A sub-agent stopped while it claims its place gives the place up at once and does
+  not wait for it.
 
 ## Terminal status
 
@@ -80,9 +139,9 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 - Its requests ask for the 5-minute prompt cache, even when the shell exports
   `PI_CACHE_RETENTION=long` for the main agent. A sub-agent has no long pauses, so the
   dearer 1-hour cache write never pays for itself (`cache.ts`).
-- It cannot start sub-agents: the `subagent` tool is excluded and this extension is not
-  loaded in the child. The extension finds itself by its own folder, so this works
-  wherever pi installed it. `annotate-session` (and its old name `herdr-session`) is not
+- This extension is not loaded in the child (see Nesting for the tools it gets
+  instead). The extension finds itself by its own folder, so this works wherever pi
+  installed it. `annotate-session` (and its old name `herdr-session`) is not
   loaded either, so a child never replaces the terminal's session record. Nor is
   `pi-session-search`: a child would open its own index, sync it and get the "Recent
   Sessions" primer, which a sub-agent's task does not need.
@@ -104,10 +163,15 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
   parent transcript.
 - Steering typed in the view is reported to the parent with the answer, so the parent
   knows the instruction came from the user.
+- A child has no UI. An extension in the child that asks the user, such as
+  `pi-permission-system` with an `ask` rule, gets no answer, and the call is denied.
+  A project whose policy asks for `subagent` therefore keeps its sub-agents from
+  delegating.
 
 ## Limits
 
-- Print mode (`pi -p`) exits when the parent finishes, which aborts background sub-agents.
+- Print mode (`pi -p`) exits when the main session finishes, which aborts its background
+  sub-agents. Background sub-agents of a level-1 sub-agent are fine: it waits for them.
 - The view only shows sub-agents started by this pi process. Older ones are files.
 - If a dialog opens and closes while the parent is idle, pi reports its own state
   again and the `working` report is lost until the next turn.
@@ -118,18 +182,22 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 
 | File | Purpose |
 |---|---|
-| `index.ts` | Tool, background delivery, widget keys, terminal status, `alt+a` and `/agents` |
+| `index.ts` | The manager: records and display list, the main session as a caller, background delivery, widget keys, terminal status, `alt+a` and `/agents` |
+| `tools.ts` | `subagent`, `subagent_send` and `subagent_stop`, made for one caller (the main session or a sub-agent) |
+| `tree.ts` | Depth limit, tools by level, ownership, stop order, tree order and the sub-agent prompt (pure, no pi imports) |
 | `widget.ts` | The list below the editor |
-| `child.ts` | One sub-agent: session creation, run, steer, abort |
+| `child.ts` | One sub-agent: session creation, run loop with background answers, continue, steer, stop of a subtree |
+| `place-holder.ts` | A sub-agent's place in the run limit over its runs: given up during waits, claimed back after (no pi imports) |
+| `answers.ts` | The answers of a sub-agent's background sub-agents, per run (pure, no pi imports) |
 | `viewer.ts` | Full-screen view and steer input |
-| `roles.ts` | Role file parsing and the child's tool set |
+| `roles.ts` | Role file parsing |
 | `selection.ts` | Key logic of the list selection (pure, no pi imports) |
 | `listing.ts` | Which sub-agents the widget and the view list (pure, no pi imports) |
 | `cache.ts` | Prompt cache length of a sub-agent's requests (pure, no pi imports) |
-| `format.ts` | Token, time and error text (pure, no pi imports) |
+| `format.ts` | Token, time, error, steer, label and end-of-run text (pure, no pi imports) |
 | `skip.ts` | Which extensions a child must not load (pure, no pi imports) |
 | `run-limit.ts` | The run limit per provider over every pi process, on the places of `pi-herdr-delegate` (no pi imports) |
-| `index.test.ts` | Tests of `cache.ts`, `listing.ts`, `roles.ts`, `selection.ts`, `format.ts`, `skip.ts` and `run-limit.ts` |
+| `index.test.ts` | Tests of `cache.ts`, `listing.ts`, `roles.ts`, `tree.ts`, `selection.ts`, `format.ts`, `skip.ts`, `run-limit.ts`, `place-holder.ts` and `answers.ts` |
 
 ## Tests
 
@@ -138,5 +206,8 @@ node --test pi/extensions/pi-inline-subagents/index.test.ts
 ```
 
 Plain node cannot load pi's packages here, so only the pure modules have
-automated tests. The tool, the view, the widget and the terminal status were tested by
+automated tests. The wait-and-claim-back protocol and the per-run answers are pure
+modules for that reason, and their tests run the real code. Nesting, the run loop with background answers and `subagent_send`
+were tested with `pi -p` (main → level 1 → a foreground and a background level 2,
+then a continue of level 1). The tool, the view, the widget and the terminal status were tested by
 hand in a pi window driven with `hc`.

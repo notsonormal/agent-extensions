@@ -1,9 +1,14 @@
 // pi-inline-subagents — minimal in-process sub-agents with a full-screen live view.
 //
-// Tool:     subagent { task, description, role?, model?, background? }
+// Tools:    subagent { task, description, role?, model?, background? }
 //           Foreground: the tool call waits and returns the child's final answer.
 //           Background: the call returns at once; the answer arrives later as a
 //           follow-up message, which starts a turn if the parent is idle.
+//           subagent_send { id, message, background? } steers a running child or
+//           continues a finished one; subagent_stop { id } stops it (tools.ts).
+// Tree:     this file is the manager of every sub-agent at every level. A
+//           sub-agent gets the tools as customTools down to MAX_DEPTH (tree.ts);
+//           the child does not load this extension.
 // Widget:   one row per running sub-agent below the editor, plus failed or
 //           stopped ones for 30 s; one that succeeds leaves at once, with a hint
 //           line. ↓ on an empty input selects a row, Enter opens it, x stops or
@@ -12,7 +17,7 @@
 //           running sub-agents and those that finished in the last 30 s (see
 //           listing.ts). Tab and Shift+Tab switch, Esc returns to the main
 //           conversation, the bottom row steers. The view stays open when its
-//           sub-agent finishes.
+//           sub-agent finishes. Both list the tree, a kid indented under its parent.
 // Status:   while background children run and the parent is idle, the terminal
 //           status (OSC 7501) stays "working", so Herdr does not show the tab as done.
 // Limit:    at most 5 sub-agents per provider run at once over every pi process,
@@ -24,17 +29,18 @@
 
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isKeyRelease, matchesKey, type TUI } from "@earendil-works/pi-tui";
-import { Type } from "typebox";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { JOBS_ROOT, MAX_RUNNING_JOBS } from "../pi-herdr-delegate/lib.ts";
-import { Child } from "./child.ts";
+import { JOBS_ROOT } from "../pi-herdr-delegate/lib.ts";
+import { type Child, stopSubtree } from "./child.ts";
 import { recentlyDone, viewChildren, widgetRows } from "./listing.ts";
-import { childTools, loadRoles, type Role } from "./roles.ts";
+import { loadRoles, type Role } from "./roles.ts";
 import { RunLimit } from "./run-limit.ts";
 import { type ListKey, selectKey } from "./selection.ts";
 import { skipInChild } from "./skip.ts";
+import { type Caller, type Manager, subagentTools } from "./tools.ts";
+import { treeOrder } from "./tree.ts";
 import { SubagentViewer } from "./viewer.ts";
 import { SubagentWidget } from "./widget.ts";
 
@@ -47,13 +53,6 @@ const OWN_DIR = path.dirname(fileURLToPath(import.meta.url));
 /** The child must not load this extension (no recursion), terminal trackers or pi-session-search. */
 function skipExtension(resolvedPath: string): boolean {
   return skipInChild(OWN_DIR, resolvedPath);
-}
-
-/** The answer plus any steering the user sent, so the parent knows where an instruction came from. */
-function withSteers(child: Child, text: string): string {
-  if (!child.steers.length) return text;
-  const list = child.steers.map((s) => `- ${s}`).join("\n");
-  return `${text}\n\n(The user steered this sub-agent directly while it ran:\n${list})`;
 }
 
 /** True when pi's main editor has focus and is empty, with no overlay, dialog or autocomplete. */
@@ -73,7 +72,10 @@ function describeRoles(roles: Map<string, Role>): string {
 
 export default function subagents(pi: ExtensionAPI) {
   const agentDir = getAgentDir();
-  const children: Child[] = [];
+  /** The display list of the widget and the view, every level. Children leave it after a while (listing.ts). */
+  const displayList: Child[] = [];
+  /** Every sub-agent of this pi session by id, every level. Ownership and continuation read it; records stay. */
+  const records = new Map<string, Child>();
   let ui: ExtensionContext | undefined;
   let ticker: ReturnType<typeof setInterval> | undefined;
   let counter = 0;
@@ -94,24 +96,27 @@ export default function subagents(pi: ExtensionAPI) {
 
   // ── widget ──────────────────────────────────────────────────────────────
 
-  const visibleChildren = () => widgetRows(children, Date.now());
+  const widgetList = () => treeOrder(widgetRows(displayList, Date.now()));
 
-  /** Children the view lists. Drops the others, so their messages can be freed. */
-  const listedChildren = (open = viewer?.current): Child[] => {
-    const list = viewChildren(children, Date.now(), open);
-    if (list.length < children.length) children.splice(0, children.length, ...list);
-    return list;
+  /** Children the view lists, in tree order. Drops the others from the display list, so their messages can be freed. */
+  const viewList = (open = viewer?.current): Child[] => {
+    const list = viewChildren(displayList, Date.now(), open);
+    if (list.length < displayList.length) {
+      for (const child of displayList) if (!list.includes(child)) child.forget();
+      displayList.splice(0, displayList.length, ...list);
+    }
+    return treeOrder(list);
   };
 
   const refreshWidget = () => {
     if (!ui?.hasUI) return;
-    listedChildren();
-    const list = visibleChildren();
-    if (!list.length && !recentlyDone(children, Date.now())) {
+    viewList();
+    const list = widgetList();
+    if (!list.length && !recentlyDone(displayList, Date.now())) {
       selected = undefined;
       if (widgetMounted) ui.ui.setWidget(WIDGET, undefined);
       widgetMounted = false;
-      if (ticker && !children.some((c) => c.running)) {
+      if (ticker && !displayList.some((c) => c.running)) {
         clearInterval(ticker);
         ticker = undefined;
       }
@@ -126,8 +131,8 @@ export default function subagents(pi: ExtensionAPI) {
           tui = t;
           return new SubagentWidget({
             theme,
-            rows: visibleChildren,
-            finished: () => recentlyDone(children, Date.now()),
+            rows: widgetList,
+            finished: () => recentlyDone(displayList, Date.now()),
             selected: () => selected,
             viewKey: VIEW_KEY,
             open: (child) => ui && void openViewer(ui, child),
@@ -143,7 +148,7 @@ export default function subagents(pi: ExtensionAPI) {
   const onKey = (data: string): { consume: boolean } | undefined => {
     if (viewerOpen || !tui || isKeyRelease(data)) return undefined;
     if (selected === undefined && !matchesKey(data, "down")) return undefined; // the common case: typing
-    const rows = visibleChildren();
+    const rows = widgetList();
     const key: ListKey = (["down", "up", "enter", "x", "escape"] as const).find((k) => matchesKey(data, k)) ?? "other";
     const result = selectKey(selected, rows.length, key, selected === undefined && editorReady(tui));
     const before = selected;
@@ -151,7 +156,7 @@ export default function subagents(pi: ExtensionAPI) {
     const child = result.index === undefined ? undefined : rows[result.index];
     if (child && result.action === "open" && ui) void openViewer(ui, child);
     if (child && result.action === "stop") {
-      if (child.running) void child.abort();
+      if (child.running) void stopSubtree(child, "user");
       else child.dismissed = true;
       refreshWidget();
     }
@@ -166,7 +171,8 @@ export default function subagents(pi: ExtensionAPI) {
    * parent turn (for example the delivered result) makes pi report again.
    */
   const reportBusy = () => {
-    const busy = children.filter((c) => c.running && c.background).length;
+    // A deeper sub-agent runs only under a running one of level 1, so level 1 counts.
+    const busy = displayList.filter((c) => c.depth === 1 && c.running && c.background).length;
     if (!busy || !tui || !ui) return;
     tui.terminal.setProgramStatus({ state: "working", app: "pi", message: `${busy} sub-agent${busy === 1 ? "" : "s"} running` });
   };
@@ -183,7 +189,7 @@ export default function subagents(pi: ExtensionAPI) {
       return;
     }
     if (viewerOpen) return;
-    const list = listedChildren(pick);
+    const list = viewList(pick);
     if (!list.length) {
       ctx.ui.notify("No sub-agent is running or finished in the last 30 seconds", "info");
       return;
@@ -194,7 +200,7 @@ export default function subagents(pi: ExtensionAPI) {
     try {
       await ctx.ui.custom<void>(
         (tui, theme, keybindings, done) =>
-          (viewer = new SubagentViewer({ tui, theme, keybindings, cwd: ctx.cwd, children: listedChildren, start, done: () => done() })),
+          (viewer = new SubagentViewer({ tui, theme, keybindings, cwd: ctx.cwd, list: viewList, start, done: () => done() })),
         {
           overlay: true,
           overlayOptions: { anchor: "top-left", row: 0, col: 0, width: "100%", maxHeight: "100%", margin: 0 },
@@ -239,133 +245,51 @@ export default function subagents(pi: ExtensionAPI) {
     ui = undefined;
     stopKeys?.();
     stopKeys = undefined;
-    await Promise.allSettled(children.filter((c) => c.running).map((c) => c.abort()));
+    const roots = [...records.values()].filter((c) => !c.parent && c.running);
+    await Promise.allSettled(roots.map((c) => stopSubtree(c, "user")));
   });
 
-  // ── tool ────────────────────────────────────────────────────────────────
+  // ── tools ───────────────────────────────────────────────────────────────
 
-  pi.registerTool({
-    name: "subagent",
-    label: "Sub-agent",
-    description: [
-      "Run a task in a separate sub-agent with its own context window. The sub-agent has the same tools and",
-      "project instructions as you unless its role limits them, and cannot start sub-agents itself.",
-      "The task text is all it knows: include every path, constraint and expected output format.",
-      "Foreground (default): waits and returns the sub-agent's final answer.",
-      "background: true returns at once; the answer arrives later as a message. Use it for long work you",
-      "do not need before your next step. Several subagent calls in one message run in parallel, but at most",
-      `${MAX_RUNNING_JOBS} sub-agents per provider run at once over every pi session on the machine; the rest wait`,
-      "in the queue of their provider and start in the order they were asked for.",
-      "",
-      "Roles:",
-      describeRoles(roles),
-    ].join("\n"),
-    promptSnippet: "Delegate a self-contained task to a sub-agent (foreground or background)",
-    promptGuidelines: [
-      "Use subagent for self-contained work that would flood your context, such as broad searches or independent audits; give it a complete task description.",
-    ],
-    parameters: Type.Object({
-      description: Type.String({ description: "Short label, 3-6 words, shown to the user" }),
-      task: Type.String({ description: "Complete instructions for the sub-agent" }),
-      role: Type.Optional(Type.String({ description: "Named role to use" })),
-      model: Type.Optional(Type.String({ description: "Model override as provider/id" })),
-      background: Type.Optional(Type.Boolean({ description: "Return at once and deliver the answer later" })),
-    }),
-
-    async execute(_toolCallId, params, signal, onUpdate, ctx) {
-      const current = loadRoles(agentDir, ctx.cwd);
-      const role = params.role ? current.get(params.role) : undefined;
-      if (params.role && !role) {
-        throw new Error(`Unknown role "${params.role}". Known roles: ${[...current.keys()].join(", ") || "none"}`);
+  const manager: Manager = {
+    agentDir,
+    runLimit,
+    records,
+    nextId: () => `a${++counter}`,
+    rolesText: describeRoles(roles),
+    skipExtension,
+    show(child) {
+      if (!records.has(child.id)) {
+        records.set(child.id, child);
+        child.on(() => refreshWidget());
       }
-
-      const tools = childTools(pi.getActiveTools(), role);
-
-      const modelSpec = params.model ?? role?.model;
-      let model = ctx.model;
-      if (modelSpec) {
-        const slash = modelSpec.indexOf("/");
-        const found = slash > 0 ? ctx.modelRegistry.find(modelSpec.slice(0, slash), modelSpec.slice(slash + 1)) : undefined;
-        if (!found) throw new Error(`Model "${modelSpec}" was not found. Use provider/id, or omit model to use ${ctx.model?.provider}/${ctx.model?.id}.`);
-        model = found;
-      }
-      // With no model, pi picks its default inside the child, so the provider is unknown here and the child takes no place.
-      const place = model ? await runLimit.enter(role?.name ?? "general", `${model.provider}/${model.id}`) : undefined;
-
-      const child = new Child({
-        id: `a${++counter}`,
-        role: role?.name ?? "general",
-        description: params.description,
-        task: params.task,
-        background: params.background === true,
-        cwd: ctx.cwd,
-        agentDir,
-        parentSessionFile: ctx.sessionManager.getSessionFile(),
-        model,
-        thinkingLevel: role?.thinking ?? pi.getThinkingLevel(),
-        tools,
-        rolePrompt: role?.prompt,
-        skipExtensions: skipExtension,
-        place,
-      });
-      children.push(child);
-      child.on(() => refreshWidget());
+      if (!displayList.includes(child)) displayList.push(child);
       ensureTicker();
       refreshWidget();
-
-      const label = `${child.id} ${child.role} · ${child.description}`;
-
-      if (child.background) {
-        child.run().then(
-          (answer) => deliver(child, withSteers(child, `Background sub-agent ${label} finished.\n\n${answer}`)),
-          () =>
-            deliver(
-              child,
-              withSteers(
-                child,
-                // A background child is only aborted by x in the sub-agent list.
-                child.status === "aborted"
-                  ? `Background sub-agent ${label} was stopped by the user before it finished. It gave no answer.`
-                  : `Background sub-agent ${label} ${child.status}: ${child.error}`,
-              ),
-            ),
-        );
-        const started = place?.queued
-          ? `Queued background sub-agent ${label} at place ${place.queued} in the ${model!.provider} queue: at most ${MAX_RUNNING_JOBS} ${model!.provider} agents run at once over all pi sessions. It starts when its turn comes.`
-          : `Started background sub-agent ${label}.`;
-        return {
-          content: [{ type: "text", text: `${started} Its answer will arrive as a message; do not wait or poll for it.` }],
-          details: { id: child.id, background: true },
-        };
-      }
-
-      const onAbort = () => void child.abort();
-      signal?.addEventListener("abort", onAbort, { once: true });
-      let lastUpdate = 0;
-      const update = () =>
-        onUpdate?.({ content: [{ type: "text", text: `${label}: ${child.activity} (${child.elapsed})` }], details: { id: child.id, background: false } });
-      const stop = child.on(() => {
-        const now = Date.now();
-        if (now - lastUpdate < 500) return;
-        lastUpdate = now;
-        update();
-      });
-      if (child.status === "queued") update();
-      try {
-        const answer = await child.run();
-        return { content: [{ type: "text", text: withSteers(child, answer) }], details: { id: child.id, background: false } };
-      } catch {
-        throw new Error(`Sub-agent ${label} ${child.status}: ${child.error}`);
-      } finally {
-        stop();
-        signal?.removeEventListener("abort", onAbort);
-      }
     },
-  });
+  };
 
-  function deliver(child: Child, text: string) {
+  /** The main session as the caller of its sub-agents (level 0). */
+  const mainCaller: Caller = {
+    depth: 0,
+    self: undefined,
+    stopsAs: "user",
+    activeTools: () => pi.getActiveTools(),
+    thinking: () => pi.getThinkingLevel(),
+    get sessionFile() {
+      return ui?.sessionManager.getSessionFile();
+    },
+    awaitBackground: (child, answer) => void answer.then((text) => deliver(child, text)),
+    // The main session holds no place in the run limit.
+    whileWaiting: (wait) => wait(),
+  };
+
+  for (const tool of subagentTools(manager, mainCaller)) pi.registerTool(tool);
+
+  /** A background answer for the main session, as a message that starts a turn if it is idle. */
+  function deliver(child: Child, text: string | undefined) {
     refreshWidget();
-    if (!ui) return; // the parent session ended; nothing to deliver to
+    if (!ui || !text) return; // the parent session ended, or the parent stopped the child itself
     pi.sendMessage(
       {
         customType: "subagent-result",

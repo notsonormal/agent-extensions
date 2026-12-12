@@ -75,7 +75,8 @@ function buildTranscript(child: Child, streaming: any, tui: TUI, cwd: string, ex
   if (streaming && !messages.includes(streaming)) messages.push(streaming);
 
   for (const message of messages) {
-    if (message.role === "user") {
+    // "custom": background answers of the child's own sub-agents.
+    if (message.role === "user" || message.role === "custom") {
       const text = userText(message.content).trim();
       if (!text) continue;
       root.addChild(new Spacer(1));
@@ -109,8 +110,8 @@ export interface ViewerOptions {
   theme: any;
   keybindings: any;
   cwd: string;
-  /** The children to switch between. The open child must stay in the list. */
-  children: (open: Child) => Child[];
+  /** The children to switch between, in tree order. The open child must stay in the list. */
+  list: (open: Child) => Child[];
   start: Child;
   done: () => void;
 }
@@ -177,7 +178,7 @@ export class SubagentViewer implements Component {
     const text = value.trim();
     if (!text) return;
     try {
-      const ok = await this.child.steer(text);
+      const ok = await this.child.steer(text, "user");
       this.notice = ok ? "steer sent" : "this sub-agent has finished; steering is not possible";
       if (ok) this.input.setValue("");
     } catch (err) {
@@ -220,7 +221,7 @@ export class SubagentViewer implements Component {
   private title(width: number): string {
     const t = this.o.theme;
     const c = this.child;
-    const list = this.o.children(this.child);
+    const list = this.o.list(this.child);
     const status = c.running
       ? t.fg("accent", `● ${c.activity}`)
       : c.status === "done"
@@ -232,7 +233,8 @@ export class SubagentViewer implements Component {
       c.background ? "background" : "foreground",
       `${list.indexOf(c) + 1}/${list.length}`,
     ].filter(Boolean);
-    return this.spread(t.bold(`${c.role} · ${c.description}`), `${status} ${t.fg("dim", `· ${info.join(" · ")}`)}`, width);
+    const under = c.parent ? t.fg("dim", ` · under ${c.parent.id}`) : "";
+    return this.spread(t.bold(`${c.id} ${c.role} · ${c.description}`) + under, `${status} ${t.fg("dim", `· ${info.join(" · ")}`)}`, width);
   }
 
   /** Bottom stats row in the format of pi's own footer: tokens and context left, model right. */
@@ -285,7 +287,7 @@ export class SubagentViewer implements Component {
       live ? "enter send" : "",
       "esc back",
       "PgUp/PgDn ↑/↓ wheel scroll",
-      this.o.children(this.child).length > 1 ? "tab/shift+tab switch" : "",
+      this.o.list(this.child).length > 1 ? "tab/shift+tab switch" : "",
       `ctrl+o ${this.expanded ? "collapse" : "expand"} tools`,
       this.follow ? "following" : `${pct}%`,
     ].filter(Boolean);
@@ -344,7 +346,7 @@ export class SubagentViewer implements Component {
   }
 
   private next(step: 1 | -1): void {
-    const list = this.o.children(this.child);
+    const list = this.o.list(this.child);
     if (list.length < 2) return;
     this.scroll.set(this.child.id, { offset: this.offset, follow: this.follow });
     this.child = list[(list.indexOf(this.child) + step + list.length) % list.length];

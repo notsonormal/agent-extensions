@@ -14,6 +14,68 @@ export function formatTokens(count: number): string {
   return `${Math.round(count / 1_000_000)}M`;
 }
 
+/** Who messaged or stopped a sub-agent: the user (view, x, Esc, end of the pi session) or its parent agent. */
+export type Source = "user" | "parent";
+
+/** A message sent to a running sub-agent, and who sent it. */
+export interface Steer {
+  readonly from: Source;
+  readonly text: string;
+}
+
+/** "provider/id", as the run limit, the rows and the model option name a model. */
+export function modelId(model: { readonly provider: string; readonly id: string }): string {
+  return `${model.provider}/${model.id}`;
+}
+
+export interface Labelled {
+  readonly id: string;
+  readonly role: string;
+  readonly description: string;
+}
+
+/** "a3 scout · find the parser". */
+export function childLabel(child: Labelled): string {
+  return `${child.id} ${child.role} · ${child.description}`;
+}
+
+export interface EndedRun extends Labelled {
+  readonly status: string;
+  readonly error?: string;
+  readonly stoppedBy?: Source;
+}
+
+/** The text a parent gets when a run of its sub-agent failed or was stopped. */
+export function endText(run: EndedRun, background: boolean): string {
+  const what = `${background ? "Background sub-agent" : "Sub-agent"} ${childLabel(run)}`;
+  if (run.status !== "aborted") return `${what} ${run.status}: ${run.error}`;
+  return `${what} was stopped${run.stoppedBy === "parent" ? "" : " by the user"} before it finished. It gave no answer.`;
+}
+
+/** The note a parent gets when its sub-agent's run ended but the parent could not claim its own place back. */
+export function noPlaceText(err: unknown): string {
+  return `The sub-agent's run ended, but you ${errorText(err)}. You now run outside the run limit until you end.`;
+}
+
+/**
+ * The answer plus the messages sent to the sub-agent while it ran, so the parent
+ * knows where an instruction came from: the user in the view, or the parent itself
+ * with subagent_send.
+ */
+export function withSteers(text: string, steers: readonly Steer[]): string {
+  const list = (from: Source) =>
+    steers
+      .filter((s) => s.from === from)
+      .map((s) => `- ${s.text}`)
+      .join("\n");
+  const user = list("user");
+  const parent = list("parent");
+  let out = text;
+  if (user) out += `\n\n(The user steered this sub-agent directly while it ran:\n${user})`;
+  if (parent) out += `\n\n(It got these messages you sent with subagent_send while it ran:\n${parent})`;
+  return out;
+}
+
 /** "12s" or "3m05s". */
 export function formatElapsed(ms: number): string {
   const s = Math.round(ms / 1000);

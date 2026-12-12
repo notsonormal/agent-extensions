@@ -29,6 +29,8 @@ const POLL_MS = 2000;
 export interface Place {
   /** Its place in the queue of its provider, counted from 1; undefined once it may run. */
   readonly queued?: number;
+  /** When it joined the queue. A sub-agent that gave its place up claims again with this, so it is first in line. */
+  readonly queuedAt: number;
   /** Resolves when the sub-agent may run; rejects when the place is cancelled first. */
   readonly ready: Promise<void>;
   onQueuedChange?: () => void;
@@ -60,6 +62,10 @@ class FolderPlace implements Place {
     });
     // A cancel before anyone awaits must not be an unhandled rejection.
     this.ready.catch(() => {});
+  }
+
+  get queuedAt(): number {
+    return this.job.queuedAt;
   }
 
   get freed(): boolean {
@@ -106,8 +112,12 @@ export class RunLimit {
     this.removeFoldersOfEndedProcesses();
   }
 
-  /** Claims a place for a sub-agent of `model` (provider/id). A full provider queues it, oldest first. */
-  async enter(role: string, model: string): Promise<Place> {
+  /**
+   * Claims a place for a sub-agent of `model` (provider/id). A full provider queues it,
+   * oldest first. `queuedAt` gives an earlier time, for a sub-agent that gave its place
+   * up while it waited for its own sub-agents.
+   */
+  async enter(role: string, model: string, queuedAt = Date.now()): Promise<Place> {
     const id = `inline-${randomUUID().slice(0, 8)}`;
     const dir = path.join(this.root, id);
     fs.mkdirSync(dir, { recursive: true });
@@ -115,7 +125,7 @@ export class RunLimit {
       id,
       dir,
       status: "queued",
-      queuedAt: Date.now(),
+      queuedAt,
       role: { name: role, model },
       provider: providerOf(model),
       parentPid: process.pid,

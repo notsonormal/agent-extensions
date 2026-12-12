@@ -72,16 +72,6 @@ function readDir(dir: string): Role[] {
   return roles;
 }
 
-/**
- * The child's tools: the parent's active tools now, without `subagent`, narrowed by
- * the role's list when it has one. A child never gets a tool the parent lacks, so a
- * parent in plan mode starts read-only children.
- */
-export function childTools(parentActive: string[], role?: Pick<Role, "tools">): string[] {
-  const parent = parentActive.filter((name) => name !== "subagent");
-  return role?.tools ? role.tools.filter((name) => parent.includes(name)) : parent;
-}
-
 /** Global roles first, then project roles, so a project role wins on a name clash. */
 export function loadRoles(agentDir: string, cwd: string): Map<string, Role> {
   const roles = new Map<string, Role>();
