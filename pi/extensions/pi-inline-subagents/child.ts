@@ -30,6 +30,7 @@ import { BackgroundAnswers } from "./answers.ts";
 import { childRequestOptions } from "./cache.ts";
 import { errorText, formatElapsed, formatTokens, modelId, type Source, type Steer } from "./format.ts";
 import { PlaceHolder } from "./place-holder.ts";
+import { pinTask } from "./pin-task.ts";
 import type { RunLimit } from "./run-limit.ts";
 import type { Caller } from "./tools.ts";
 import { type ChildTools, type RegisteredTool, subagentPrompt, subtreeDeepestFirst } from "./tree.ts";
@@ -382,6 +383,19 @@ export class Child implements Caller {
       cwd: o.cwd,
       agentDir: o.agentDir,
       settingsManager,
+      // After a compaction the child's whole task goes back in front of the model (pin-task.ts).
+      extensionFactories: [
+        {
+          name: "pin-task",
+          hidden: true,
+          factory: (pi) => {
+            pi.on("context", (event) => {
+              const messages = pinTask(event.messages, this.task);
+              return messages ? { messages } : undefined;
+            });
+          },
+        },
+      ],
       appendSystemPrompt: [subagentPrompt(this.depth, o.subagentTools !== undefined), ...(o.rolePrompt ? [o.rolePrompt] : [])],
       extensionsOverride: (base) => ({
         ...base,

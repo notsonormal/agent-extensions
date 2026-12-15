@@ -162,6 +162,23 @@ running`. When a result arrives, the parent's turn makes pi report normally agai
 The sub-agents do not appear in Herdr's agents list. Herdr lists only terminals that an
 agent started with `hc run`, and these sub-agents have no terminal.
 
+## Task after a compaction
+
+A sub-agent's task is its first message. When its conversation is compacted, the
+summary keeps only the start of that message, so the steps at the end of a long task
+can be lost, and the sub-agent may end without doing them and without saying so.
+So every sub-agent (nested ones too) loads a small inline extension (`pin-task.ts`,
+wired in `child.ts`) that handles pi's `context` event: when the messages hold a
+compaction summary and no user message holds the whole task, it adds one user message
+with the full task right after the last summary, for that model call only. Nothing is
+written to the session file, and the position is fixed, so the prompt cache prefix
+stays the same from turn to turn.
+
+It does nothing when the sub-agent has not compacted, when a kept user message
+already holds the whole task, and for the main session. Later messages (steers,
+`subagent_send`, background answers) are not the task and are never repeated. A
+continued sub-agent keeps its first task.
+
 ## Roles
 
 Claude Code-style Markdown files: `~/.pi/agent/agents/<name>.md` (global) and
@@ -236,14 +253,16 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 | `listing.ts` | Which sub-agents the widget and the view list (pure, no pi imports) |
 | `cache.ts` | Prompt cache length of a sub-agent's requests (pure, no pi imports) |
 | `format.ts` | Token, time, error, steer, label and end-of-run text (pure, no pi imports) |
+| `pin-task.ts` | The task put back after a compaction (pure, no pi imports) |
 | `skip.ts` | Which extensions a child must not load (pure, no pi imports) |
 | `run-limit.ts` | The run limit per provider over every pi process, on the places of `pi-herdr-delegate` (no pi imports) |
+| `pin-task.test.ts` | Tests of `pin-task.ts` |
 | `index.test.ts` | Tests of `cache.ts`, `listing.ts`, `roles.ts`, `tree.ts`, `selection.ts`, `format.ts`, `skip.ts`, `run-limit.ts`, `place-holder.ts` and `answers.ts` |
 
 ## Tests
 
 ```sh
-node --test pi/extensions/pi-inline-subagents/index.test.ts
+node --test pi/extensions/pi-inline-subagents/index.test.ts pi/extensions/pi-inline-subagents/pin-task.test.ts
 ```
 
 Plain node cannot load pi's packages here, so only the pure modules have
