@@ -412,7 +412,7 @@ test("a result carries the sub-agent's undelivered answers before its own text",
 });
 
 test("a message of answers names the sub-agents still running, and tells a sub-agent when none is left", () => {
-  assert.equal(answersText(["A", "B"], ["a7"], true), "A\n\n---\n\nB\n\n---\n\nStill running: a7. Your run stays open until they answer.");
+  assert.equal(answersText(["A", "B"], ["a7"], true), "A\n\n---\n\nB\n\n---\n\nStill running: a7. Your run stays open until they answer, and your parent receives only your last message.");
   assert.match(answersText(["A"], [], true), /^A\n\n---\n\nAll your background sub-agents have answered\. Your parent receives only your last message/);
   assert.equal(answersText(["A"], ["a7", "a8"], false), "A\n\n---\n\nStill running: a7, a8.");
   assert.equal(answersText(["A"], [], false), "A");
@@ -423,7 +423,7 @@ test("a wait result gives the answers, then the sub-agents still running and tho
   assert.equal(
     waitText(["a2", "a3", "a4"], [{ id: "a2", text: "A2" }, { id: "a9", text: "A9" }], ["a3"], 30),
     "A2\n\n---\n\nA9\n\n---\n\nStill running after 30 s: a3. The wait does not stop them." +
-      "\n\n---\n\nNo answer to wait for from a4: not running in the background, or the answer already reached you.",
+      "\n\n---\n\nNo answer to wait for from a4: not running in the background, stopped, or the answer already reached you.",
   );
   assert.equal(waitText([], [{ id: "a2", text: "A2" }], [], 600), "A2");
 });

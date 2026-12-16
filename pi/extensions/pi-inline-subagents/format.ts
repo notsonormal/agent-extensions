@@ -105,7 +105,8 @@ export function withEarlierAnswers(earlier: readonly string[], text: string): st
 export function answersText(answers: readonly string[], stillRunning: readonly string[], toSubAgent: boolean): string {
   let footer: string;
   if (stillRunning.length) {
-    footer = `Still running: ${stillRunning.join(", ")}.${toSubAgent ? " Your run stays open until they answer." : ""}`;
+    const rule = toSubAgent ? " Your run stays open until they answer, and your parent receives only your last message." : "";
+    footer = `Still running: ${stillRunning.join(", ")}.${rule}`;
   } else {
     footer = toSubAgent
       ? "All your background sub-agents have answered. Your parent receives only your last message, so make your next final answer complete."
@@ -131,7 +132,7 @@ export function waitText(
   const parts = answers.map((a) => a.text);
   if (running.length) parts.push(`Still running after ${seconds} s: ${running.join(", ")}. The wait does not stop them.`);
   if (none.length) {
-    parts.push(`No answer to wait for from ${none.join(", ")}: not running in the background, or the answer already reached you.`);
+    parts.push(`No answer to wait for from ${none.join(", ")}: not running in the background, stopped, or the answer already reached you.`);
   }
   return parts.join("\n\n---\n\n");
 }

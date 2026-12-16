@@ -52,7 +52,7 @@ in its system prompt that it cannot start sub-agents.
 
 - **One manager.** The main session's extension owns every sub-agent at every level:
   one list, one id counter (ids are unique over the whole tree), one run limit. A
-  sub-agent does not load this extension. It gets the three tools from its parent as
+  sub-agent does not load this extension. It gets the four tools from its parent as
   `customTools`, and they call back into the same manager (`tools.ts`).
 - **Control goes down, answers go up.** An agent can message and stop only the
   sub-agents it started itself. Another id gives an error that lists its own. A
@@ -65,17 +65,19 @@ in its system prompt that it cannot start sub-agents.
   unreadable, cannot be continued: the call fails and the sub-agent stays as it was.
 - **Background at every level.** A level-1 sub-agent can start background
   sub-agents. It does not finish while their answers are still to come.
-- **When an answer enters.** Each parent, the main session included, holds the
-  answers of its background sub-agents in one box (`answers.ts`) until it can take
-  them in. During a run, the answers that came enter as one `subagent-result` message
-  at the next pause between tool calls: a `turn_end` handler (`index.ts` for the main
+- **When an answer enters.** Each parent, the main session included, holds the answers
+  of its background sub-agents in one box (`answers.ts`) until it can take them in.
+  During a run, the answers that came enter as one `subagent-result` message at the
+  next pause between tool calls: a `turn_end` handler (`index.ts` for the main
   session, the inline extension in `child.ts` for a sub-agent) adds the message and
-  asks pi for one more model call. A parent that is idle gets them as a new turn. The
-  message ends with the ids still running. A sub-agent is also told when none is
-  left, and that its parent receives only its last message. pi cannot add a message
-  inside a tool call, so a long `bash` call delays an answer until it ends: a parent
-  that cannot go on without an answer calls `subagent_wait`. The system prompt of a
-  sub-agent that can delegate says its run stays open until its background
+  asks pi for one more model call. A parent that is idle gets them as a new turn, also
+  right after a compaction or a `/tree` summary ends. After Esc in the main session,
+  answers wait for your next message, also those that come before you type it. The
+  message names the sub-agents still running. A sub-agent is also told whether its run
+  stays open, and that its parent receives only its last message. pi cannot add a
+  message inside a tool call, so a long `bash` call delays an answer until it ends: a
+  parent that cannot go on without an answer calls `subagent_wait`. The system prompt
+  of a sub-agent that can delegate says its run stays open until its background
   sub-agents answer, and that its parent receives only its last message.
 - **Each answer once.** An answer leaves the box once. When `subagent_send` continues
   a finished sub-agent whose answer has not entered yet, its result starts with that
@@ -263,13 +265,13 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 | `widget.ts` | The list below the editor |
 | `child.ts` | One sub-agent: session creation, run loop with background answers, continue, steer, stop of a subtree |
 | `place-holder.ts` | A sub-agent's place in the run limit over its runs: given up during waits, claimed back after (no pi imports) |
-| `answers.ts` | The answers of a parent's background sub-agents, by sub-agent id and per run (pure, no pi imports) |
+| `answers.ts` | The answers of a parent's background sub-agents, by sub-agent id and per run, and the message that brings them in (pure, no pi imports) |
 | `viewer.ts` | Full-screen view and steer input |
 | `roles.ts` | Role file parsing |
 | `selection.ts` | Key logic of the list selection (pure, no pi imports) |
 | `listing.ts` | Which sub-agents the widget and the view list (pure, no pi imports) |
 | `cache.ts` | Prompt cache length of a sub-agent's requests (pure, no pi imports) |
-| `format.ts` | Token, time, error, steer, label and end-of-run text (pure, no pi imports) |
+| `format.ts` | Token, time, error, steer, label, end-of-run, answer message and wait text (pure, no pi imports) |
 | `pin-task.ts` | The task put back after a compaction (pure, no pi imports) |
 | `skip.ts` | Which extensions a child must not load (pure, no pi imports) |
 | `run-limit.ts` | The run limit per provider over every pi process, on the places of `pi-herdr-delegate` (no pi imports) |

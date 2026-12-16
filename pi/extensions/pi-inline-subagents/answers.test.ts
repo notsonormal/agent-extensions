@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { BackgroundAnswers } from "./answers.ts";
+import { ANSWER_TYPE, BackgroundAnswers, takeAnswerMessage } from "./answers.ts";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -28,10 +28,8 @@ test("a run waits for its background answers and gets the ones with text, with t
   a2.settle("a2 finished");
   await next;
   assert.equal(box.pending, false);
-  assert.equal(box.held, true);
   assert.deepEqual(box.take(), [{ id: "a2", text: "a2 finished" }]);
   assert.deepEqual(box.take(), []);
-  assert.equal(box.held, false);
   await box.next();
 });
 
@@ -136,4 +134,16 @@ test("waitFor returns at once for ids with nothing to come, and on reset", async
   const wait = box.waitFor(["a2"], 60_000);
   box.reset();
   await wait;
+});
+
+test("an answer message takes every held answer and names those still to come", async () => {
+  const box = new BackgroundAnswers();
+  assert.equal(takeAnswerMessage(box, true), undefined);
+  box.expect("a2", Promise.resolve("A2"));
+  box.expect("a3", new Promise(() => {}));
+  await tick();
+  const message = takeAnswerMessage(box, true);
+  assert.equal(message?.customType, ANSWER_TYPE);
+  assert.match(message?.content ?? "", /^A2\n\n---\n\nStill running: a3\./);
+  assert.equal(takeAnswerMessage(box, true), undefined, "the answer left the box");
 });

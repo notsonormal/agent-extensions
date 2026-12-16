@@ -2,10 +2,12 @@
 //
 // Tools:    subagent { task, description, role?, model?, background? }
 //           Foreground: the tool call waits and returns the child's final answer.
-//           Background: the call returns at once; the answer arrives later as a
-//           follow-up message, which starts a turn if the parent is idle.
+//           Background: the call returns at once; the answer waits in the
+//           parent's box (answers.ts) and enters at its next pause between tool
+//           calls (turn_end), or starts a turn if the parent is idle.
 //           subagent_send { id, message, background? } steers a running child or
-//           continues a finished one; subagent_stop { id } stops it (tools.ts).
+//           continues a finished one; subagent_wait { ids?, timeout? } waits for
+//           answers; subagent_stop { id } stops it (tools.ts).
 // Tree:     this file is the manager of every sub-agent at every level. A
 //           sub-agent gets the tools as customTools down to MAX_DEPTH (tree.ts);
 //           the child does not load this extension.
@@ -33,9 +35,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { JOBS_ROOT } from "../pi-herdr-delegate/lib.ts";
-import { BackgroundAnswers } from "./answers.ts";
-import { ANSWER_TYPE, type Child, stopSubtree } from "./child.ts";
-import { answersText } from "./format.ts";
+import { BackgroundAnswers, takeAnswerMessage } from "./answers.ts";
+import { type Child, stopSubtree } from "./child.ts";
 import { recentlyDone, viewChildren, widgetRows } from "./listing.ts";
 import { loadRoles, type Role } from "./roles.ts";
 import { RunLimit } from "./run-limit.ts";
@@ -100,6 +101,8 @@ export default function subagents(pi: ExtensionAPI) {
   let stopKeys: (() => void) | undefined;
   /** Answers of the main session's background sub-agents that have not entered its conversation yet. */
   const answers = new BackgroundAnswers(onAnswer);
+  /** True from a run that ended on Esc until the next run starts. */
+  let heldForUser = false;
 
   // Only for the tool description, which is fixed at load. execute() reads the role
   // files again from ctx.cwd, so a session in another folder gets that folder's roles.
@@ -232,20 +235,27 @@ export default function subagents(pi: ExtensionAPI) {
 
   pi.on("agent_settled", (event) => {
     setTimeout(reportBusy, 0);
-    deliverAfterRun(event.aborted);
+    // After Esc, answers wait for the user's next message, also those that come later.
+    heldForUser = event.aborted;
+    deliverHeld();
   });
 
-  // A compaction while idle keeps isIdle() false, so an answer that came meanwhile was held.
-  pi.on("session_compact", () => {
-    setTimeout(onAnswer, 0);
+  pi.on("before_agent_start", () => {
+    heldForUser = false;
   });
+
+  // A compaction or a /tree summary while idle keeps isIdle() false, so an answer
+  // that came meanwhile was held. These events end that time, with or without success.
+  pi.on("session_compact", () => void setTimeout(onAnswer, 0));
+  pi.on("session_compact_failed", () => void setTimeout(onAnswer, 0));
+  pi.on("session_tree", () => void setTimeout(onAnswer, 0));
 
   // Background answers that came during a turn enter at its end, before the next model call.
   pi.on("turn_end", (event) => {
     if (event.outcome !== "completed") return undefined;
-    const content = takeAnswersText();
-    if (!content) return undefined;
-    return { entries: [...event.entries, { type: "custom_message", customType: ANSWER_TYPE, content, display: true }], continue: true };
+    const message = takeAnswerMessage(answers, false);
+    if (!message) return undefined;
+    return { entries: [...event.entries, { type: "custom_message", ...message }], continue: true };
   });
 
   pi.registerCommand("agents", {
@@ -318,33 +328,15 @@ export default function subagents(pi: ExtensionAPI) {
 
   for (const tool of subagentTools(manager, mainCaller)) pi.registerTool(tool);
 
-  /** The held answers as one message, taken from the box; undefined when none came. */
-  function takeAnswersText(): string | undefined {
-    const arrived = answers.take();
-    if (!arrived.length) return undefined;
-    return answersText(
-      arrived.map((a) => a.text),
-      answers.comingIds,
-      false,
-    );
-  }
-
-  /** An answer that comes while the main session is idle starts a turn; during a run, turn_end takes it in. */
+  /** An answer that comes while the main session is idle goes in now; during a run, turn_end takes it in. */
   function onAnswer(): void {
-    if (ui?.isIdle()) deliverNow({ triggerTurn: true });
+    if (ui?.isIdle()) deliverHeld();
   }
 
-  /**
-   * What a run left in the box: answers that came after its last completed turn.
-   * After Esc they wait for the user's next message instead of starting a turn.
-   */
-  function deliverAfterRun(aborted: boolean): void {
-    deliverNow(aborted ? { deliverAs: "nextTurn" } : { triggerTurn: true });
-  }
-
-  function deliverNow(options: { triggerTurn: true } | { deliverAs: "nextTurn" }): void {
+  /** The held answers start a turn, or, after Esc, wait for the user's next message. */
+  function deliverHeld(): void {
     if (!ui) return; // the parent session ended
-    const content = takeAnswersText();
-    if (content) pi.sendMessage({ customType: ANSWER_TYPE, content, display: true }, options);
+    const message = takeAnswerMessage(answers, false);
+    if (message) pi.sendMessage(message, heldForUser ? { deliverAs: "nextTurn" } : { triggerTurn: true });
   }
 }

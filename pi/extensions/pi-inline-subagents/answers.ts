@@ -12,6 +12,11 @@
 // started a new run. Such an answer must not keep the new run waiting, nor enter
 // its conversation.
 
+import { answersText } from "./format.ts";
+
+/** The custom message type of background answers, in the main session and in a sub-agent. */
+export const ANSWER_TYPE = "subagent-result";
+
 /** A background answer and the id of the sub-agent that gave it. */
 export interface Answer {
   readonly id: string;
@@ -37,11 +42,6 @@ export class BackgroundAnswers {
     return this.coming.length > 0;
   }
 
-  /** True when an answer waits in the box. */
-  get held(): boolean {
-    return this.arrived.length > 0;
-  }
-
   /** The ids whose answers are still to come, each once, in the order they were expected. */
   get comingIds(): string[] {
     return [...new Set(this.coming)];
@@ -53,7 +53,8 @@ export class BackgroundAnswers {
     this.coming.push(id);
     const settle = (text: string | undefined) => {
       if (run !== this.run) return;
-      this.coming.splice(this.coming.indexOf(id), 1);
+      const at = this.coming.indexOf(id);
+      if (at >= 0) this.coming.splice(at, 1);
       if (text) this.arrived.push({ id, text });
       this.wake();
       if (text) this.onArrive?.();
@@ -116,4 +117,27 @@ export class BackgroundAnswers {
   private wake(): void {
     for (const resolve of this.wakers.splice(0)) resolve();
   }
+}
+
+/** A message of background answers, as pi's sendCustomMessage and a turn_end entry take it. */
+export interface AnswerMessage {
+  readonly customType: typeof ANSWER_TYPE;
+  readonly content: string;
+  readonly display: true;
+}
+
+/**
+ * The message that brings the answers in `box` into the parent's conversation,
+ * taken from the box; undefined when none came. `toSubAgent` adds what a
+ * sub-agent must know (answersText).
+ */
+export function takeAnswerMessage(box: BackgroundAnswers, toSubAgent: boolean): AnswerMessage | undefined {
+  const arrived = box.take();
+  if (!arrived.length) return undefined;
+  const content = answersText(
+    arrived.map((a) => a.text),
+    box.comingIds,
+    toSubAgent,
+  );
+  return { customType: ANSWER_TYPE, content, display: true };
 }

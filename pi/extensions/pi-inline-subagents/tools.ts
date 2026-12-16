@@ -1,5 +1,5 @@
-// The three sub-agent tools: subagent (start), subagent_send (steer or continue)
-// and subagent_stop. One factory makes them for a Caller: the main session
+// The four sub-agent tools: subagent (start), subagent_send (steer or continue),
+// subagent_wait (wait for background answers) and subagent_stop. One factory makes them for a Caller: the main session
 // (index.ts registers its set) or a sub-agent that gets the subagent tool, which is
 // only below the last level (depth < MAX_DEPTH; child.ts passes its set as
 // customTools). Every set calls into the same manager, so the whole tree has
