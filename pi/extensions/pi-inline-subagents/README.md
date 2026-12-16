@@ -11,7 +11,7 @@ register a `subagent` tool.
 |---|---|
 | Start a sub-agent | The model calls the `subagent` tool: `description`, `task`, optional `role`, `model` (`provider/id`), `background` |
 | Foreground | The tool call waits and returns the sub-agent's final answer and its id (`a3`) |
-| Background | The call returns at once. The answer arrives later as a `subagent-result` message, which starts a turn if pi is idle |
+| Background | The call returns at once. The answer arrives later as a `subagent-result` message: at the next pause between tool calls when pi is busy, or as a new turn when it is idle. After Esc, an answer that came during the stopped run waits for your next message |
 | Watch | `alt+a` or `/agents` opens the newest sub-agent full screen |
 | Pick from the list | `↓` on an empty input selects a row · `↑`/`↓` move · `Enter` watches · `x` stops a running sub-agent or hides a finished row · `Esc` or any other key goes back to the input. In fullscreen mode a click on a row watches it |
 | In the view | `PgUp`/`PgDn`, `↑`/`↓` or the wheel scroll · `Tab`/`Shift+Tab` switch sub-agent · `ctrl+o` expands tool output · type and `Enter` to steer (running only) · `Esc` back |
@@ -62,12 +62,21 @@ in its system prompt that it cannot start sub-agents.
   sub-agent without a session file (the parent has none), or whose file is missing or
   unreadable, cannot be continued: the call fails and the sub-agent stays as it was.
 - **Background at every level.** A level-1 sub-agent can start background
-  sub-agents. It does not finish while their answers are still to come. Each answer
-  enters its conversation as a `subagent-result` message and starts a turn. An answer
-  counts only for the run that started its sub-agent, so an answer that comes after a
-  failed run does not enter a continue of it (`answers.ts`). An answer enters only once: when
-  `subagent_send` continues a finished sub-agent whose answer has not been delivered
-  yet, its result starts with that answer, and the answer is not sent again later.
+  sub-agents. It does not finish while their answers are still to come.
+- **When an answer enters.** Each parent, the main session included, holds the
+  answers of its background sub-agents in one box (`answers.ts`) until it can take
+  them in. During a run, the answers that came enter as one `subagent-result` message
+  at the next pause between tool calls: a `turn_end` handler (`index.ts` for the main
+  session, the inline extension in `child.ts` for a sub-agent) adds the message and
+  asks pi for one more model call. A parent that is idle gets them as a new turn. The
+  message ends with the ids still running. A sub-agent is also told when none is
+  left, and that its parent receives only its last message. pi cannot add a message
+  inside a tool call, so a long `bash` call delays an answer until it ends.
+- **Each answer once.** An answer leaves the box once. When `subagent_send` continues
+  a finished sub-agent whose answer has not entered yet, its result starts with that
+  answer, and the answer is not sent again later. An answer counts only for the run
+  that started its sub-agent, so an answer that comes after a failed run does not
+  enter a continue of it.
 - **Who sent what.** A message sent with `subagent_send` while the sub-agent ran is
   reported with its answer as the parent's own message. Steering typed in the view is
   reported as the user's.

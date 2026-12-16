@@ -96,3 +96,20 @@ export function withEarlierAnswers(earlier: readonly string[], text: string): st
   if (!earlier.length) return text;
   return [...earlier, `The result of this call:\n\n${text}`].join("\n\n---\n\n");
 }
+
+/**
+ * The message that brings background answers into a parent's conversation. A
+ * sub-agent also learns whether more are to come, and that its parent receives
+ * only its last message, so it does not answer late news with a short note.
+ */
+export function answersText(answers: readonly string[], stillRunning: readonly string[], toSubAgent: boolean): string {
+  let footer: string;
+  if (stillRunning.length) {
+    footer = `Still running: ${stillRunning.join(", ")}.${toSubAgent ? " Your run stays open until they answer." : ""}`;
+  } else {
+    footer = toSubAgent
+      ? "All your background sub-agents have answered. Your parent receives only your last message, so make your next final answer complete."
+      : "";
+  }
+  return [...answers, ...(footer ? [footer] : [])].join("\n\n---\n\n");
+}

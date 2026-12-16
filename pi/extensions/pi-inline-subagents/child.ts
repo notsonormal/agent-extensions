@@ -28,12 +28,15 @@ import * as path from "node:path";
 
 import { type Answer, BackgroundAnswers } from "./answers.ts";
 import { childRequestOptions } from "./cache.ts";
-import { errorText, formatElapsed, formatTokens, modelId, type Source, type Steer } from "./format.ts";
+import { answersText, errorText, formatElapsed, formatTokens, modelId, type Source, type Steer } from "./format.ts";
 import { PlaceHolder } from "./place-holder.ts";
 import { pinTask } from "./pin-task.ts";
 import type { RunLimit } from "./run-limit.ts";
 import type { Caller } from "./tools.ts";
 import { type ChildTools, type RegisteredTool, subagentPrompt, subtreeDeepestFirst } from "./tree.ts";
+
+/** The custom message type of background answers, in the main session and in a sub-agent. */
+export const ANSWER_TYPE = "subagent-result";
 
 export type ChildStatus = "queued" | "starting" | "running" | "done" | "failed" | "aborted";
 
@@ -332,20 +335,37 @@ export class Child implements Caller {
     }
   }
 
+  /** Only a completed turn takes answers in: an aborted or failed one ends the run. */
+  private outcomeAllowsAnswers(outcome: string): boolean {
+    return outcome === "completed" && !this.abortRequested;
+  }
+
+  /** The held answers as one message, taken from the box; undefined when none came. */
+  private takeAnswersText(): string | undefined {
+    const arrived = this.answers.take();
+    if (!arrived.length) return undefined;
+    return answersText(
+      arrived.map((a) => a.text),
+      this.answers.comingIds,
+      true,
+    );
+  }
+
   /**
-   * The prompt, then one more turn for each batch of background answers. The child
-   * does not finish while answers of its background kids are still to come: it
-   * waits for them without a place in the run limit.
+   * The prompt, then one more turn for each batch of background answers that came
+   * while the child was idle (answers that come during a turn enter at its end, by
+   * the turn_end handler in create()). The child does not finish while answers of
+   * its background kids are still to come: it waits for them without a place in
+   * the run limit.
    */
   private async turns(session: AgentSession, prompt: string): Promise<void> {
     await session.prompt(prompt, { expandPromptTemplates: false });
     await session.waitForIdle();
     for (;;) {
       if (this.abortRequested) return;
-      const arrived = this.answers.take();
-      if (arrived.length) {
-        const content = arrived.map((a) => a.text).join("\n\n---\n\n");
-        await session.sendCustomMessage({ customType: "subagent-result", content, display: true }, { triggerTurn: true });
+      const content = this.takeAnswersText();
+      if (content) {
+        await session.sendCustomMessage({ customType: ANSWER_TYPE, content, display: true }, { triggerTurn: true });
         await session.waitForIdle();
         continue;
       }
@@ -396,6 +416,18 @@ export class Child implements Caller {
             pi.on("context", (event) => {
               const messages = pinTask(event.messages, this.task);
               return messages ? { messages } : undefined;
+            });
+          },
+        },
+        // Background answers enter at the next pause between tool calls, not when the turn ends.
+        {
+          name: "background-answers",
+          hidden: true,
+          factory: (pi) => {
+            pi.on("turn_end", (event) => {
+              const content = this.outcomeAllowsAnswers(event.outcome) ? this.takeAnswersText() : undefined;
+              if (!content) return undefined;
+              return { entries: [...event.entries, { type: "custom_message", customType: ANSWER_TYPE, content, display: true }], continue: true };
             });
           },
         },

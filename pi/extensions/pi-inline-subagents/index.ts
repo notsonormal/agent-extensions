@@ -33,7 +33,9 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { JOBS_ROOT } from "../pi-herdr-delegate/lib.ts";
-import { type Child, stopSubtree } from "./child.ts";
+import { BackgroundAnswers } from "./answers.ts";
+import { ANSWER_TYPE, type Child, stopSubtree } from "./child.ts";
+import { answersText } from "./format.ts";
 import { recentlyDone, viewChildren, widgetRows } from "./listing.ts";
 import { loadRoles, type Role } from "./roles.ts";
 import { RunLimit } from "./run-limit.ts";
@@ -96,6 +98,8 @@ export default function subagents(pi: ExtensionAPI) {
   /** Selected widget row while the user picks a sub-agent; undefined otherwise. */
   let selected: number | undefined;
   let stopKeys: (() => void) | undefined;
+  /** Answers of the main session's background sub-agents that have not entered its conversation yet. */
+  const answers = new BackgroundAnswers(onAnswer);
 
   // Only for the tool description, which is fixed at load. execute() reads the role
   // files again from ctx.cwd, so a session in another folder gets that folder's roles.
@@ -226,8 +230,22 @@ export default function subagents(pi: ExtensionAPI) {
     handler: async (ctx) => openViewer(ctx),
   });
 
-  pi.on("agent_settled", () => {
+  pi.on("agent_settled", (event) => {
     setTimeout(reportBusy, 0);
+    deliverAfterRun(event.aborted);
+  });
+
+  // A compaction while idle keeps isIdle() false, so an answer that came meanwhile was held.
+  pi.on("session_compact", () => {
+    setTimeout(onAnswer, 0);
+  });
+
+  // Background answers that came during a turn enter at its end, before the next model call.
+  pi.on("turn_end", (event) => {
+    if (event.outcome !== "completed") return undefined;
+    const content = takeAnswersText();
+    if (!content) return undefined;
+    return { entries: [...event.entries, { type: "custom_message", customType: ANSWER_TYPE, content, display: true }], continue: true };
   });
 
   pi.registerCommand("agents", {
@@ -248,9 +266,10 @@ export default function subagents(pi: ExtensionAPI) {
   pi.on("session_shutdown", async () => {
     if (ticker) clearInterval(ticker);
     ticker = undefined;
-    // Clear ui first: aborting a background child runs deliver(), which must not
-    // send a message into the session that is closing.
+    // Clear ui and the box first: aborting a background child settles its answer,
+    // which must not enter the session that is closing, nor the next one.
     ui = undefined;
+    answers.reset();
     stopKeys?.();
     stopKeys = undefined;
     const roots = [...records.values()].filter((c) => !c.parent && c.running);
@@ -288,27 +307,44 @@ export default function subagents(pi: ExtensionAPI) {
     get sessionFile() {
       return ui?.sessionManager.getSessionFile();
     },
-    awaitBackground: (child, answer) => void answer.then((text) => deliver(child, text)),
-    // Each answer goes to pi as soon as it comes, so none is held here.
-    takeAnswers: () => [],
+    awaitBackground: (child, answer) => {
+      answers.expect(child.id, answer);
+      void answer.then(refreshWidget, refreshWidget);
+    },
+    takeAnswers: (id) => answers.takeFor(id),
     // The main session holds no place in the run limit.
     whileWaiting: (wait) => wait(),
   };
 
   for (const tool of subagentTools(manager, mainCaller)) pi.registerTool(tool);
 
-  /** A background answer for the main session, as a message that starts a turn if it is idle. */
-  function deliver(child: Child, text: string | undefined) {
-    refreshWidget();
-    if (!ui || !text) return; // the parent session ended, or the parent stopped the child itself
-    pi.sendMessage(
-      {
-        customType: "subagent-result",
-        content: text,
-        display: true,
-        details: { id: child.id, status: child.status, sessionFile: child.sessionFile },
-      },
-      { deliverAs: "followUp", triggerTurn: true },
+  /** The held answers as one message, taken from the box; undefined when none came. */
+  function takeAnswersText(): string | undefined {
+    const arrived = answers.take();
+    if (!arrived.length) return undefined;
+    return answersText(
+      arrived.map((a) => a.text),
+      answers.comingIds,
+      false,
     );
+  }
+
+  /** An answer that comes while the main session is idle starts a turn; during a run, turn_end takes it in. */
+  function onAnswer(): void {
+    if (ui?.isIdle()) deliverNow({ triggerTurn: true });
+  }
+
+  /**
+   * What a run left in the box: answers that came after its last completed turn.
+   * After Esc they wait for the user's next message instead of starting a turn.
+   */
+  function deliverAfterRun(aborted: boolean): void {
+    deliverNow(aborted ? { deliverAs: "nextTurn" } : { triggerTurn: true });
+  }
+
+  function deliverNow(options: { triggerTurn: true } | { deliverAs: "nextTurn" }): void {
+    if (!ui) return; // the parent session ended
+    const content = takeAnswersText();
+    if (content) pi.sendMessage({ customType: ANSWER_TYPE, content, display: true }, options);
   }
 }

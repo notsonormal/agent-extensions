@@ -17,6 +17,7 @@ import test from "node:test";
 
 import { childRequestOptions } from "./cache.ts";
 import {
+  answersText,
   childLabel,
   endText,
   errorText,
@@ -404,6 +405,13 @@ test("a result carries the sub-agent's undelivered answers before its own text",
     withEarlierAnswers(["Background sub-agent a3 finished.\n\nALPHA"], "BETA"),
     "Background sub-agent a3 finished.\n\nALPHA\n\n---\n\nThe result of this call:\n\nBETA",
   );
+});
+
+test("a message of answers names the sub-agents still running, and tells a sub-agent when none is left", () => {
+  assert.equal(answersText(["A", "B"], ["a7"], true), "A\n\n---\n\nB\n\n---\n\nStill running: a7. Your run stays open until they answer.");
+  assert.match(answersText(["A"], [], true), /^A\n\n---\n\nAll your background sub-agents have answered\. Your parent receives only your last message/);
+  assert.equal(answersText(["A"], ["a7", "a8"], false), "A\n\n---\n\nStill running: a7, a8.");
+  assert.equal(answersText(["A"], [], false), "A");
 });
 
 test("a run that failed or was stopped is told by who stopped it", () => {
