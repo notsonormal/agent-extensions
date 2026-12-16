@@ -8,7 +8,7 @@
 export const MAX_DEPTH = 2;
 
 /** The tools that start, message and stop sub-agents. */
-export const SUBAGENT_TOOLS: readonly string[] = ["subagent", "subagent_send", "subagent_stop"];
+export const SUBAGENT_TOOLS: readonly string[] = ["subagent", "subagent_send", "subagent_wait", "subagent_stop"];
 
 export interface TreeNode {
   readonly id: string;
@@ -143,6 +143,7 @@ export function subagentPrompt(depth: number, delegates: boolean): string {
     lines.push(
       `You are at level ${depth} below the main session. Start sub-agents only with the subagent tool. They are at level ${depth + 1}` +
         (depth + 1 >= MAX_DEPTH ? " and cannot start sub-agents themselves." : "."),
+      "Your run stays open until your background sub-agents have answered, also after you end a turn. Your parent receives only your last message, so put your full report in it.",
     );
   } else {
     lines.push("You cannot start sub-agents. Do the work yourself. If it is too big for one agent, finish and say so.");

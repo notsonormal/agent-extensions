@@ -95,3 +95,45 @@ test("the ids still to come name a sub-agent once, while any of its answers is t
   await tick();
   assert.deepEqual(box.comingIds, ["a2", "a5"]);
 });
+
+test("waitFor resolves when the last asked answer comes, and leaves the answers in the box", async () => {
+  const box = new BackgroundAnswers();
+  const a2 = later<string>();
+  const a3 = later<string>();
+  box.expect("a2", a2.promise);
+  box.expect("a3", a3.promise);
+  box.expect("a4", new Promise(() => {}));
+  let done = false;
+  const wait = box.waitFor(["a2", "a3"], 60_000).then(() => (done = true));
+  a2.settle("A2");
+  await tick();
+  assert.equal(done, false, "a3 is still to come");
+  a3.settle("A3");
+  await wait;
+  assert.deepEqual(box.heldIds, ["a2", "a3"]);
+  assert.deepEqual(box.comingIds, ["a4"]);
+});
+
+test("waitFor resolves at its timeout and on abort, with the asked answers still to come", async () => {
+  const box = new BackgroundAnswers();
+  box.expect("a2", new Promise(() => {}));
+  const started = Date.now();
+  await box.waitFor(["a2"], 20);
+  assert.ok(Date.now() - started >= 15);
+  assert.deepEqual(box.comingIds, ["a2"]);
+  const stop = new AbortController();
+  const wait = box.waitFor(["a2"], 60_000, stop.signal);
+  stop.abort();
+  await wait;
+  await box.waitFor(["a2"], 60_000, stop.signal); // already aborted: returns at once
+  assert.deepEqual(box.comingIds, ["a2"]);
+});
+
+test("waitFor returns at once for ids with nothing to come, and on reset", async () => {
+  const box = new BackgroundAnswers();
+  await box.waitFor(["a9"], 60_000);
+  box.expect("a2", new Promise(() => {}));
+  const wait = box.waitFor(["a2"], 60_000);
+  box.reset();
+  await wait;
+});

@@ -26,6 +26,7 @@ import {
   modelId,
   noPlaceText,
   unregisteredToolsText,
+  waitText,
   withEarlierAnswers,
   withSteers,
 } from "./format.ts";
@@ -349,6 +350,9 @@ test("every sub-agent is told how to ask and not to start agents from bash; leve
   }
   assert.match(subagentPrompt(1, true), /only with the subagent tool/);
   assert.match(subagentPrompt(1, true), /level 2 and cannot start sub-agents/);
+  assert.match(subagentPrompt(1, true), /Your run stays open until your background sub-agents have answered/);
+  assert.match(subagentPrompt(1, true), /Your parent receives only your last message/);
+  assert.doesNotMatch(subagentPrompt(1, false), /background sub-agents/);
   assert.match(subagentPrompt(2, false), /You cannot start sub-agents. Do the work yourself/);
 });
 
@@ -412,6 +416,16 @@ test("a message of answers names the sub-agents still running, and tells a sub-a
   assert.match(answersText(["A"], [], true), /^A\n\n---\n\nAll your background sub-agents have answered\. Your parent receives only your last message/);
   assert.equal(answersText(["A"], ["a7", "a8"], false), "A\n\n---\n\nStill running: a7, a8.");
   assert.equal(answersText(["A"], [], false), "A");
+});
+
+test("a wait result gives the answers, then the sub-agents still running and those with nothing to wait for", () => {
+  assert.equal(waitText([], [], [], 600), "You have no background sub-agent that runs or has an answer waiting.");
+  assert.equal(
+    waitText(["a2", "a3", "a4"], [{ id: "a2", text: "A2" }, { id: "a9", text: "A9" }], ["a3"], 30),
+    "A2\n\n---\n\nA9\n\n---\n\nStill running after 30 s: a3. The wait does not stop them." +
+      "\n\n---\n\nNo answer to wait for from a4: not running in the background, or the answer already reached you.",
+  );
+  assert.equal(waitText([], [{ id: "a2", text: "A2" }], [], 600), "A2");
 });
 
 test("a run that failed or was stopped is told by who stopped it", () => {

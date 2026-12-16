@@ -113,3 +113,25 @@ export function answersText(answers: readonly string[], stillRunning: readonly s
   }
   return [...answers, ...(footer ? [footer] : [])].join("\n\n---\n\n");
 }
+
+/**
+ * The result of subagent_wait: the answers that came, then the asked sub-agents
+ * that still run and those it had nothing to wait for.
+ */
+export function waitText(
+  asked: readonly string[],
+  answers: readonly { readonly id: string; readonly text: string }[],
+  stillRunning: readonly string[],
+  seconds: number,
+): string {
+  if (!asked.length && !answers.length) return "You have no background sub-agent that runs or has an answer waiting.";
+  const answered = new Set(answers.map((a) => a.id));
+  const running = asked.filter((id) => stillRunning.includes(id));
+  const none = asked.filter((id) => !answered.has(id) && !stillRunning.includes(id));
+  const parts = answers.map((a) => a.text);
+  if (running.length) parts.push(`Still running after ${seconds} s: ${running.join(", ")}. The wait does not stop them.`);
+  if (none.length) {
+    parts.push(`No answer to wait for from ${none.join(", ")}: not running in the background, or the answer already reached you.`);
+  }
+  return parts.join("\n\n---\n\n");
+}

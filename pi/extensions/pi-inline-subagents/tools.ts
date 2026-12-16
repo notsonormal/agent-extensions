@@ -18,10 +18,11 @@ import {
   noPlaceText,
   type Source,
   unregisteredToolsText,
+  waitText,
   withEarlierAnswers,
   withSteers,
 } from "./format.ts";
-import type { Answer } from "./answers.ts";
+import type { BackgroundAnswers } from "./answers.ts";
 import { loadRoles } from "./roles.ts";
 import type { RunLimit } from "./run-limit.ts";
 import { loadableTools, MAX_DEPTH, notOwnChildText, ownChild, type RegisteredTool, toolsForChild } from "./tree.ts";
@@ -46,10 +47,10 @@ export interface Caller {
    */
   awaitBackground(child: Child, answer: Promise<string | undefined>): void;
   /**
-   * Removes the background answers of sub-agent `id` that came but are not yet in
-   * the caller's conversation, so a tool result can carry them instead.
+   * The caller's background answers that are not yet in its conversation. A tool
+   * result that carries an answer takes it from here, so it is not delivered again.
    */
-  takeAnswers(id: string): Answer[];
+  readonly answers: BackgroundAnswers;
   /** Runs `wait` while the caller waits on a child; a sub-agent gives its place in the run limit up meanwhile. */
   whileWaiting<T>(wait: () => Promise<T>, label: string): Promise<T>;
 }
@@ -89,6 +90,14 @@ interface ToolCall {
   onUpdate?: (result: Text) => void;
 }
 
+/** How a background answer reaches the caller: the end of every background start result. */
+const BACKGROUND_ANSWER_TEXT =
+  "Its answer enters your conversation by itself at your next pause between tool calls. If you cannot go on without it, call subagent_wait. Never sleep in bash to wait for it.";
+
+/** Default and longest wait of subagent_wait, in seconds. */
+const WAIT_DEFAULT_S = 600;
+const WAIT_MAX_S = 3600;
+
 const continueHint = (child: Child) => `Continue it with subagent_send("${child.id}", …).`;
 
 function startDescription(manager: Manager, caller: Caller): string {
@@ -101,8 +110,9 @@ function startDescription(manager: Manager, caller: Caller): string {
       : `Your sub-agents are at level ${depth}, the deepest: they cannot start sub-agents.`,
     "The task text is all it knows: include every path, constraint and expected output format.",
     "Foreground (default): waits and returns the sub-agent's final answer and its id.",
-    "background: true returns at once; the answer arrives later as a message. Use it for long work you",
-    "do not need before your next step. Several subagent calls in one message run in parallel, but at most",
+    "background: true returns at once. Its answer enters your conversation by itself at your next pause",
+    "between tool calls, or as a new turn when you are idle; subagent_wait waits for it. Use it for long work",
+    "you do not need before your next step. Several subagent calls in one message run in parallel, but at most",
     `${MAX_RUNNING_JOBS} sub-agents per provider run at once over every pi session on the machine; the rest wait`,
     "in the queue of their provider and start in the order they were asked for.",
     "A sub-agent with a question finishes with the question as its answer: continue it with subagent_send.",
@@ -134,6 +144,37 @@ export function subagentTools(manager: Manager, caller: Caller): ToolDefinition[
       const { child, note } = newChild(manager, caller, params, ctx);
       const request = { child, background: params.background === true, verb: "Started" as const, run: () => child.run(), note };
       return runAndAnswer(caller, request, { signal, onUpdate });
+    },
+  });
+
+  const wait = defineTool({
+    name: "subagent_wait",
+    label: "Wait for sub-agents",
+    description: [
+      "Wait until background sub-agents you started have answered, or until the timeout ends, and get their answers.",
+      "ids: the sub-agents to wait for; without it, every background sub-agent of yours that runs or has an answer",
+      "waiting. The result holds every answer that came, also of sub-agents you did not name. A timeout does not",
+      "stop the sub-agents. Without this tool, an answer still enters your conversation by itself at your next",
+      "pause between tool calls, so call it only when you cannot go on without the answers.",
+    ].join("\n"),
+    promptSnippet: "Wait for background sub-agents to answer, with a timeout",
+    parameters: Type.Object({
+      ids: Type.Optional(Type.Array(Type.String(), { description: "Sub-agent ids, such as a3" })),
+      timeout: Type.Optional(
+        Type.Number({ description: `Seconds to wait at most; default ${WAIT_DEFAULT_S}, at most ${WAIT_MAX_S}`, minimum: 1 }),
+      ),
+    }),
+    async execute(_toolCallId, params, signal) {
+      const box = caller.answers;
+      const ids = params.ids?.length ? [...new Set(params.ids)] : [...new Set([...box.comingIds, ...box.heldIds])];
+      for (const id of ids) {
+        if (!ownChild(manager.records, caller.self, id)) throw new Error(notOwnChildText(manager.records, caller.self, id));
+      }
+      const seconds = Math.min(Math.max(params.timeout ?? WAIT_DEFAULT_S, 1), WAIT_MAX_S);
+      const coming = ids.filter((id) => box.comingIds.includes(id));
+      if (coming.length) await caller.whileWaiting(() => box.waitFor(coming, seconds * 1000, signal), coming.join(", "));
+      if (signal?.aborted) throw new Error("The wait was stopped.");
+      return { content: [{ type: "text" as const, text: waitText(ids, box.take(), box.comingIds, seconds) }], details: { ids } };
     },
   });
 
@@ -173,7 +214,7 @@ export function subagentTools(manager: Manager, caller: Caller): ToolDefinition[
         background: params.background === true,
         verb: "Continued" as const,
         run: () => child.continue(params.message, session),
-        earlier: caller.takeAnswers(child.id).map((a) => a.text),
+        earlier: caller.answers.takeFor(child.id).map((a) => a.text),
       };
       return runAndAnswer(caller, request, { signal, onUpdate });
     },
@@ -197,7 +238,7 @@ export function subagentTools(manager: Manager, caller: Caller): ToolDefinition[
     },
   });
 
-  return [start, send, stop];
+  return [start, send, wait, stop];
 }
 
 function text(child: Child, value: string): Text {
@@ -282,7 +323,7 @@ async function runAndAnswer(caller: Caller, request: RunRequest, call: ToolCall)
     const started = queued
       ? `Queued background sub-agent ${label(child)} at place ${queued} in its provider's queue: at most ${MAX_RUNNING_JOBS} agents of a provider run at once over all pi sessions. It starts when its turn comes.`
       : `${verb} background sub-agent ${label(child)}.`;
-    return text(child, resultText(request, `${started} Its answer will arrive as a message; do not wait or poll for it.`));
+    return text(child, resultText(request, `${started} ${BACKGROUND_ANSWER_TEXT}`));
   }
 
   const { signal, onUpdate } = call;

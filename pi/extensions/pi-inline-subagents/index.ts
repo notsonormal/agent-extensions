@@ -311,7 +311,7 @@ export default function subagents(pi: ExtensionAPI) {
       answers.expect(child.id, answer);
       void answer.then(refreshWidget, refreshWidget);
     },
-    takeAnswers: (id) => answers.takeFor(id),
+    answers,
     // The main session holds no place in the run limit.
     whileWaiting: (wait) => wait(),
   };

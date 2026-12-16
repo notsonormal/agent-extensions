@@ -17,6 +17,7 @@ register a `subagent` tool.
 | In the view | `PgUp`/`PgDn`, `↑`/`↓` or the wheel scroll · `Tab`/`Shift+Tab` switch sub-agent · `ctrl+o` expands tool output · type and `Enter` to steer (running only) · `Esc` back |
 | Run limit | At most 5 sub-agents per provider run at once, counted over every pi process on the machine, delegates of [`pi-herdr-delegate`](../pi-herdr-delegate/) included. The rest wait in the queue of their provider, oldest first, and their row says `queued · place N` |
 | Message or continue | The model calls `subagent_send`: `id`, `message`, optional `background`. A running sub-agent gets the message after its current step. A finished one is continued in its own conversation |
+| Wait | The model calls `subagent_wait`: optional `ids` and `timeout` (seconds, default 600, at most 3600). It returns when those background sub-agents have answered, or at the timeout, with every answer that came |
 | Stop | `x` in the list (a waiting sub-agent too), `Esc` in the main conversation for a foreground sub-agent, or the model calls `subagent_stop` with the id. Each stops the sub-agent and every sub-agent under it. All sub-agents stop when the pi session ends |
 
 A widget below the editor lists running sub-agents, and for 30 seconds those that
@@ -46,6 +47,7 @@ in its system prompt that it cannot start sub-agents.
 |---|---|---|
 | `subagent` | Starts a sub-agent, foreground or background | Main session and level 1 |
 | `subagent_send` | Steers a running sub-agent, or continues a finished one with a new message | Main session and level 1 |
+| `subagent_wait` | Waits for background sub-agents to answer, with a timeout, and returns their answers | Main session and level 1 |
 | `subagent_stop` | Stops a sub-agent and every sub-agent under it | Main session and level 1 |
 
 - **One manager.** The main session's extension owns every sub-agent at every level:
@@ -71,10 +73,14 @@ in its system prompt that it cannot start sub-agents.
   asks pi for one more model call. A parent that is idle gets them as a new turn. The
   message ends with the ids still running. A sub-agent is also told when none is
   left, and that its parent receives only its last message. pi cannot add a message
-  inside a tool call, so a long `bash` call delays an answer until it ends.
+  inside a tool call, so a long `bash` call delays an answer until it ends: a parent
+  that cannot go on without an answer calls `subagent_wait`. The system prompt of a
+  sub-agent that can delegate says its run stays open until its background
+  sub-agents answer, and that its parent receives only its last message.
 - **Each answer once.** An answer leaves the box once. When `subagent_send` continues
   a finished sub-agent whose answer has not entered yet, its result starts with that
-  answer, and the answer is not sent again later. An answer counts only for the run
+  answer, and the answer is not sent again later. A `subagent_wait` result takes every
+  answer in the box. An answer counts only for the run
   that started its sub-agent, so an answer that comes after a failed run does not
   enter a continue of it.
 - **Who sent what.** A message sent with `subagent_send` while the sub-agent ran is
@@ -150,7 +156,7 @@ places (`run-limit.ts`). Each sub-agent writes a job folder
   model, because pi picks the model inside the child.
 - **The wait rule.** The limit counts every level. A sub-agent gives its place up while
   it waits on its own sub-agents: during a foreground `subagent` or `subagent_send`
-  call, and while it waits for background answers. Its row then says `waiting for a3`.
+  call, while it waits for background answers, and during `subagent_wait`. Its row then says `waiting for a3`.
   When the wait ends, it claims a place again with the time it first queued, so it is
   first in its provider's queue (`queued · place N` if the provider is full). Once it
   has the place, its row says `running` until its next step. With parallel waits, the
@@ -252,7 +258,7 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 | File | Purpose |
 |---|---|
 | `index.ts` | The manager: records and display list, the main session as a caller, background delivery, widget keys, terminal status, `alt+a` and `/agents` |
-| `tools.ts` | `subagent`, `subagent_send` and `subagent_stop`, made for one caller (the main session or a sub-agent) |
+| `tools.ts` | `subagent`, `subagent_send`, `subagent_wait` and `subagent_stop`, made for one caller (the main session or a sub-agent) |
 | `tree.ts` | Depth limit, the tools of a new sub-agent (without those of extensions it does not load), ownership, stop order, tree order and the sub-agent prompt (pure, no pi imports) |
 | `widget.ts` | The list below the editor |
 | `child.ts` | One sub-agent: session creation, run loop with background answers, continue, steer, stop of a subtree |

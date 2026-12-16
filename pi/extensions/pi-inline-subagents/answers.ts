@@ -79,6 +79,32 @@ export class BackgroundAnswers {
     return new Promise((resolve) => this.wakers.push(resolve));
   }
 
+  /**
+   * Resolves when no answer of the sub-agents `ids` is still to come, after `ms`,
+   * on abort, or on reset(). The answers stay in the box for the caller to take.
+   */
+  async waitFor(ids: readonly string[], ms: number, signal?: AbortSignal): Promise<void> {
+    const open = () => ids.some((id) => this.coming.includes(id));
+    if (!open() || signal?.aborted) return;
+    let end!: () => void;
+    const stop = new Promise<void>((resolve) => (end = resolve));
+    const timer = setTimeout(end, ms);
+    signal?.addEventListener("abort", end, { once: true });
+    let stopped = false;
+    void stop.then(() => (stopped = true));
+    try {
+      while (open() && !stopped) await Promise.race([new Promise<void>((resolve) => this.wakers.push(resolve)), stop]);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", end);
+    }
+  }
+
+  /** The ids of the answers that came and are still in the box, each once. */
+  get heldIds(): string[] {
+    return [...new Set(this.arrived.map((a) => a.id))];
+  }
+
   /** A run starts, ends or is stopped: answers expected before do not count and are not delivered. */
   reset(): void {
     this.run++;

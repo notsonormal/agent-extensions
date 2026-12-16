@@ -26,7 +26,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 
-import { type Answer, BackgroundAnswers } from "./answers.ts";
+import { BackgroundAnswers } from "./answers.ts";
 import { childRequestOptions } from "./cache.ts";
 import { answersText, errorText, formatElapsed, formatTokens, modelId, type Source, type Steer } from "./format.ts";
 import { PlaceHolder } from "./place-holder.ts";
@@ -117,7 +117,7 @@ export class Child implements Caller {
   /** Its place in the run limit of its provider, given up while it waits on its kids. */
   private readonly places: PlaceHolder;
   /** Answers of its background kids for the current run. */
-  private readonly answers = new BackgroundAnswers();
+  readonly answers = new BackgroundAnswers();
 
   constructor(private readonly options: ChildOptions) {
     this.id = options.id;
@@ -191,13 +191,9 @@ export class Child implements Caller {
     return this.session?.thinkingLevel ?? this.thinkingLevel;
   }
 
-  /** The answer goes into this child's conversation after its current turn (see turns()). */
+  /** The answer goes into this child's conversation at its next pause between tool calls, or as a new turn (see turns()). */
   awaitBackground(kid: Child, answer: Promise<string | undefined>): void {
     this.answers.expect(kid.id, answer);
-  }
-
-  takeAnswers(id: string): Answer[] {
-    return this.answers.takeFor(id);
   }
 
   /** Runs `wait` without a place in the run limit: a child that waits on its kids sends no requests. */
