@@ -289,6 +289,8 @@ export default function subagents(pi: ExtensionAPI) {
       return ui?.sessionManager.getSessionFile();
     },
     awaitBackground: (child, answer) => void answer.then((text) => deliver(child, text)),
+    // Each answer goes to pi as soon as it comes, so none is held here.
+    takeAnswers: () => [],
     // The main session holds no place in the run limit.
     whileWaiting: (wait) => wait(),
   };

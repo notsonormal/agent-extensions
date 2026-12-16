@@ -26,7 +26,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 
-import { BackgroundAnswers } from "./answers.ts";
+import { type Answer, BackgroundAnswers } from "./answers.ts";
 import { childRequestOptions } from "./cache.ts";
 import { errorText, formatElapsed, formatTokens, modelId, type Source, type Steer } from "./format.ts";
 import { PlaceHolder } from "./place-holder.ts";
@@ -189,8 +189,12 @@ export class Child implements Caller {
   }
 
   /** The answer goes into this child's conversation after its current turn (see turns()). */
-  awaitBackground(_kid: Child, answer: Promise<string | undefined>): void {
-    this.answers.expect(answer);
+  awaitBackground(kid: Child, answer: Promise<string | undefined>): void {
+    this.answers.expect(kid.id, answer);
+  }
+
+  takeAnswers(id: string): Answer[] {
+    return this.answers.takeFor(id);
   }
 
   /** Runs `wait` without a place in the run limit: a child that waits on its kids sends no requests. */
@@ -340,7 +344,7 @@ export class Child implements Caller {
       if (this.abortRequested) return;
       const arrived = this.answers.take();
       if (arrived.length) {
-        const content = arrived.join("\n\n---\n\n");
+        const content = arrived.map((a) => a.text).join("\n\n---\n\n");
         await session.sendCustomMessage({ customType: "subagent-result", content, display: true }, { triggerTurn: true });
         await session.waitForIdle();
         continue;

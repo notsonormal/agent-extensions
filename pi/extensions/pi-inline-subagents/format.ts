@@ -87,3 +87,12 @@ export function formatElapsed(ms: number): string {
   const s = Math.round(ms / 1000);
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
 }
+
+/**
+ * A tool result that also carries answers of the same sub-agent that had not
+ * reached the parent yet, before the result itself.
+ */
+export function withEarlierAnswers(earlier: readonly string[], text: string): string {
+  if (!earlier.length) return text;
+  return [...earlier, `The result of this call:\n\n${text}`].join("\n\n---\n\n");
+}

@@ -10,7 +10,18 @@ import { Type } from "typebox";
 
 import { MAX_RUNNING_JOBS } from "../pi-herdr-delegate/lib.ts";
 import { Child, stopSubtree } from "./child.ts";
-import { childLabel as label, endText, errorText, modelId, noPlaceText, type Source, unregisteredToolsText, withSteers } from "./format.ts";
+import {
+  childLabel as label,
+  endText,
+  errorText,
+  modelId,
+  noPlaceText,
+  type Source,
+  unregisteredToolsText,
+  withEarlierAnswers,
+  withSteers,
+} from "./format.ts";
+import type { Answer } from "./answers.ts";
 import { loadRoles } from "./roles.ts";
 import type { RunLimit } from "./run-limit.ts";
 import { loadableTools, MAX_DEPTH, notOwnChildText, ownChild, type RegisteredTool, toolsForChild } from "./tree.ts";
@@ -34,6 +45,11 @@ export interface Caller {
    * nothing to tell (the caller stopped the child itself).
    */
   awaitBackground(child: Child, answer: Promise<string | undefined>): void;
+  /**
+   * Removes the background answers of sub-agent `id` that came but are not yet in
+   * the caller's conversation, so a tool result can carry them instead.
+   */
+  takeAnswers(id: string): Answer[];
   /** Runs `wait` while the caller waits on a child; a sub-agent gives its place in the run limit up meanwhile. */
   whileWaiting<T>(wait: () => Promise<T>, label: string): Promise<T>;
 }
@@ -63,6 +79,8 @@ interface RunRequest {
   run: () => Promise<string>;
   /** A line the call's result ends with, such as the role's unregistered tools. */
   note?: string;
+  /** Answers of the child's last run that had not reached the caller; the result starts with them. */
+  earlier?: readonly string[];
 }
 
 /** What the tool call gives a foreground run: Esc, and live updates of its row. */
@@ -148,11 +166,14 @@ export function subagentTools(manager: Manager, caller: Caller): ToolDefinition[
       // Throws before anything of the child changed when its session cannot be opened.
       const session = child.reopen();
       manager.show(child);
+      // An answer of its last run that has not reached the caller yet goes in this
+      // result, so it does not arrive again later as a message of its own.
       const request = {
         child,
         background: params.background === true,
         verb: "Continued" as const,
         run: () => child.continue(params.message, session),
+        earlier: caller.takeAnswers(child.id).map((a) => a.text),
       };
       return runAndAnswer(caller, request, { signal, onUpdate });
     },
@@ -233,9 +254,9 @@ function newChild(
   return { child, note: unregisteredToolsText(child.role, tools.unregistered) };
 }
 
-/** The text with the request's note as its last line, when it has one. */
-function withNote(request: RunRequest, value: string): string {
-  return request.note ? `${value}\n\n${request.note}` : value;
+/** The text of every result of the call: after the child's earlier answers, and with the request's note as its last line. */
+function resultText(request: RunRequest, value: string): string {
+  return withEarlierAnswers(request.earlier ?? [], request.note ? `${value}\n\n${request.note}` : value);
 }
 
 /**
@@ -245,7 +266,13 @@ function withNote(request: RunRequest, value: string): string {
 async function runAndAnswer(caller: Caller, request: RunRequest, call: ToolCall): Promise<Text> {
   const { child, background, verb, run } = request;
   if (background) {
-    const queued = await child.prepareRun(true);
+    let queued: number | undefined;
+    try {
+      queued = await child.prepareRun(true);
+    } catch (err) {
+      // The error must still carry the earlier answers the request took from the box.
+      throw new Error(resultText(request, errorText(err)));
+    }
     const answer = run().then(
       (text) => withSteers(`Background sub-agent ${label(child)} finished.\n\n${text}\n\n${continueHint(child)}`, child.takeSteers()),
       // A child its parent stopped itself gives no answer: the parent knows.
@@ -255,7 +282,7 @@ async function runAndAnswer(caller: Caller, request: RunRequest, call: ToolCall)
     const started = queued
       ? `Queued background sub-agent ${label(child)} at place ${queued} in its provider's queue: at most ${MAX_RUNNING_JOBS} agents of a provider run at once over all pi sessions. It starts when its turn comes.`
       : `${verb} background sub-agent ${label(child)}.`;
-    return text(child, withNote(request, `${started} Its answer will arrive as a message; do not wait or poll for it.`));
+    return text(child, resultText(request, `${started} Its answer will arrive as a message; do not wait or poll for it.`));
   }
 
   const { signal, onUpdate } = call;
@@ -284,15 +311,15 @@ async function runAndAnswer(caller: Caller, request: RunRequest, call: ToolCall)
     }, child.id);
   } catch (err) {
     // No result: prepareRun failed, and its error says why.
-    if (!result) throw new Error(withNote(request, errorText(err)));
+    if (!result) throw new Error(resultText(request, errorText(err)));
     const told = "answer" in result ? result.answer : result.failure;
-    throw new Error(withNote(request, `${told}\n\n(${noPlaceText(err)})`));
+    throw new Error(resultText(request, `${told}\n\n(${noPlaceText(err)})`));
   } finally {
     stop();
     signal?.removeEventListener("abort", onAbort);
   }
   // whileWaiting resolved, so the wait set the result.
   const done = result!;
-  if ("failure" in done) throw new Error(withNote(request, done.failure));
-  return text(child, withNote(request, done.answer));
+  if ("failure" in done) throw new Error(resultText(request, done.failure));
+  return text(child, resultText(request, done.answer));
 }

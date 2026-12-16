@@ -1,8 +1,8 @@
 // Tests of the pi-inline-subagents parts that do not need pi: role files, the
 // tree of sub-agents (tools by level, ownership, stop order, tree order), text
 // formats, skipped extensions, the list selection keys, which children the widget
-// and the view list, the run limit, a sub-agent's place in it across waits
-// (PlaceHolder), and the background answers of a sub-agent's run.
+// and the view list, the run limit, and a sub-agent's place in it across waits
+// (PlaceHolder). answers.test.ts tests the background answers.
 // Run with:
 // node --test pi/extensions/pi-inline-subagents/index.test.ts
 //
@@ -15,9 +15,19 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 
-import { BackgroundAnswers } from "./answers.ts";
 import { childRequestOptions } from "./cache.ts";
-import { childLabel, endText, errorText, formatElapsed, formatTokens, modelId, noPlaceText, unregisteredToolsText, withSteers } from "./format.ts";
+import {
+  childLabel,
+  endText,
+  errorText,
+  formatElapsed,
+  formatTokens,
+  modelId,
+  noPlaceText,
+  unregisteredToolsText,
+  withEarlierAnswers,
+  withSteers,
+} from "./format.ts";
 import { LINGER_MS, recentlyDone, viewChildren, widgetRows } from "./listing.ts";
 import { PlaceHolder, type PlaceSource } from "./place-holder.ts";
 import { loadRoles, parseRole } from "./roles.ts";
@@ -386,6 +396,14 @@ test("steers are labelled by who sent them", () => {
       "\n\n(It got these messages you sent with subagent_send while it ran:\n- skip tests)",
   );
   assert.doesNotMatch(withSteers("a", [{ from: "parent", text: "x" }]), /user/);
+});
+
+test("a result carries the sub-agent's undelivered answers before its own text", () => {
+  assert.equal(withEarlierAnswers([], "Continued a3."), "Continued a3.");
+  assert.equal(
+    withEarlierAnswers(["Background sub-agent a3 finished.\n\nALPHA"], "BETA"),
+    "Background sub-agent a3 finished.\n\nALPHA\n\n---\n\nThe result of this call:\n\nBETA",
+  );
 });
 
 test("a run that failed or was stopped is told by who stopped it", () => {
@@ -843,51 +861,4 @@ test("parents that give their place up around their children cannot deadlock the
   await Promise.all([parent("p1"), parent("p2")]);
   assert.deepEqual([...finished].sort(), ["p1", "p1-k1", "p1-k2", "p2", "p2-k1", "p2-k2"]);
   assert.deepEqual(folders(root).sort(), ["other0", "other1", "other2"]);
-});
-
-// ── background answers of a sub-agent's run ─────────────────────────────────
-
-test("a run waits for its background answers and gets the ones with text", async () => {
-  const box = new BackgroundAnswers();
-  box.reset();
-  let answer!: (text: string | undefined) => void;
-  box.expect(new Promise((resolve) => (answer = resolve)));
-  box.expect(Promise.resolve(undefined));
-  await tick();
-  assert.equal(box.pending, true);
-  const next = box.next();
-  answer("a2 finished");
-  await next;
-  assert.equal(box.pending, false);
-  assert.deepEqual(box.take(), ["a2 finished"]);
-  assert.deepEqual(box.take(), []);
-  await box.next();
-});
-
-test("an answer of an earlier run neither keeps the new run waiting nor enters it", async () => {
-  const box = new BackgroundAnswers();
-  let late!: (text: string) => void;
-  box.expect(new Promise((resolve) => (late = resolve)));
-  // The run failed and was continued before the stopped kid's answer settled.
-  box.reset();
-  assert.equal(box.pending, false);
-  let fresh!: (text: string) => void;
-  box.expect(new Promise((resolve) => (fresh = resolve)));
-  late("Background sub-agent a2 failed: aborted");
-  await tick();
-  assert.equal(box.pending, true, "the old answer did not count down the new run's");
-  assert.deepEqual(box.take(), []);
-  fresh("a4 finished");
-  await tick();
-  assert.equal(box.pending, false);
-  assert.deepEqual(box.take(), ["a4 finished"]);
-});
-
-test("a reset wakes a run that waits for answers", async () => {
-  const box = new BackgroundAnswers();
-  box.expect(new Promise(() => {}));
-  const next = box.next();
-  box.reset();
-  await next;
-  assert.equal(box.pending, false);
 });

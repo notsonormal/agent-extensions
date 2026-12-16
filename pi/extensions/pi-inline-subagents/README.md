@@ -65,7 +65,9 @@ in its system prompt that it cannot start sub-agents.
   sub-agents. It does not finish while their answers are still to come. Each answer
   enters its conversation as a `subagent-result` message and starts a turn. An answer
   counts only for the run that started its sub-agent, so an answer that comes after a
-  failed run does not enter a continue of it (`answers.ts`).
+  failed run does not enter a continue of it (`answers.ts`). An answer enters only once: when
+  `subagent_send` continues a finished sub-agent whose answer has not been delivered
+  yet, its result starts with that answer, and the answer is not sent again later.
 - **Who sent what.** A message sent with `subagent_send` while the sub-agent ran is
   reported with its answer as the parent's own message. Steering typed in the view is
   reported as the user's.
@@ -246,7 +248,7 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 | `widget.ts` | The list below the editor |
 | `child.ts` | One sub-agent: session creation, run loop with background answers, continue, steer, stop of a subtree |
 | `place-holder.ts` | A sub-agent's place in the run limit over its runs: given up during waits, claimed back after (no pi imports) |
-| `answers.ts` | The answers of a sub-agent's background sub-agents, per run (pure, no pi imports) |
+| `answers.ts` | The answers of a parent's background sub-agents, by sub-agent id and per run (pure, no pi imports) |
 | `viewer.ts` | Full-screen view and steer input |
 | `roles.ts` | Role file parsing |
 | `selection.ts` | Key logic of the list selection (pure, no pi imports) |
@@ -257,12 +259,13 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 | `skip.ts` | Which extensions a child must not load (pure, no pi imports) |
 | `run-limit.ts` | The run limit per provider over every pi process, on the places of `pi-herdr-delegate` (no pi imports) |
 | `pin-task.test.ts` | Tests of `pin-task.ts` |
-| `index.test.ts` | Tests of `cache.ts`, `listing.ts`, `roles.ts`, `tree.ts`, `selection.ts`, `format.ts`, `skip.ts`, `run-limit.ts`, `place-holder.ts` and `answers.ts` |
+| `answers.test.ts` | Tests of `answers.ts` |
+| `index.test.ts` | Tests of `cache.ts`, `listing.ts`, `roles.ts`, `tree.ts`, `selection.ts`, `format.ts`, `skip.ts`, `run-limit.ts` and `place-holder.ts` |
 
 ## Tests
 
 ```sh
-node --test pi/extensions/pi-inline-subagents/index.test.ts pi/extensions/pi-inline-subagents/pin-task.test.ts
+node --test pi/extensions/pi-inline-subagents/*.test.ts
 ```
 
 Plain node cannot load pi's packages here, so only the pure modules have
