@@ -44,6 +44,18 @@ A project without a filter loads every extension in the list. Since `v0.1.3`
 that includes `pi-herdr-delegate` and `rate-limit-wait`, so add a filter when
 you move a project from an older tag.
 
+### Move a project to a new tag
+
+A change of the tag in `settings.json` does not update pi's copy of the package
+(`.pi/git/` for a project, the agent folder for all projects). A restart still
+loads the old copy. On each machine, after you change the tag, run:
+
+```
+pi update --extension git:github.com/notsonormal/agent-extensions@<new tag> --approve
+```
+
+Then restart pi.
+
 ## Install the Herdr desktop mods
 
 The Herdr desktop app has no install from git. Clone this repo, then:
