@@ -113,10 +113,10 @@ but keeps only `web_enable` active until the model calls `web_enable`.
 - A listed tool that the parent has not registered at all cannot be given. The
   result of the `subagent` call then ends with one line that names it.
 - A sub-agent never gets a tool its parent has not registered.
-- A sub-agent does not load some extensions (How it works), pi-session-search for
-  one. Their tools count as not registered in the parent: a role that names
-  `session_search` gets the line above, and a sub-agent without a role list does not
-  start with it (`loadableTools` in `tree.ts`). The tool's extension is pi's
+- A sub-agent does not load some extensions (How it works), the terminal trackers for
+  one. Their tools count as not registered in the parent: a role that names such a
+  tool gets the line above, and a sub-agent without a role list does not start with
+  it (`loadableTools` in `tree.ts`). The tool's extension is pi's
   `sourceInfo.path`, checked with the rule the child loads its extensions by
   (`skip.ts`).
 - A continued sub-agent (`subagent_send` to a finished one) keeps the two tool sets
@@ -219,9 +219,16 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 - This extension is not loaded in the child (see Nesting for the tools it gets
   instead). The extension finds itself by its own folder, so this works wherever pi
   installed it. `annotate-session` (and its old name `herdr-session`) is not
-  loaded either, so a child never replaces the terminal's session record. Nor is
-  `pi-session-search`: a child would open its own index, sync it and get the "Recent
-  Sessions" primer, which a sub-agent's task does not need.
+  loaded either, so a child never replaces the terminal's session record.
+- `pi-session-search` is loaded in the child, and its three tools (`session_search`,
+  `session_list`, `session_read`) can be named in a role. Env and TTY checks do not
+  see an in-process child, so `session-ids.ts` tells it: before a child's extensions
+  start, its session id goes into `globalThis[Symbol.for("pi.subagentSessionIds")]`
+  (a `Set<string>`), and leaves it when the session ends. A marked session's copy of
+  pi-session-search registers the tools and answers them from the parent's index: no
+  second index, no sync, no "Recent Sessions" primer. This needs a pi-session-search
+  that reads the set (its `src/subagent-share.ts`); an older one in the child opens
+  its own index and syncs it.
 - When a child ends, its extensions get `session_shutdown` before the session is
   disposed, as when pi ends its own session. `dispose()` alone marks their ctx stale
   without telling them, so a timer of an extension that then touches the ctx throws,

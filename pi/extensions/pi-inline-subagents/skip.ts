@@ -6,9 +6,6 @@ const SKIPPED = [
   // the parent's record. `herdr-session` is the old name of `annotate-session`.
   "annotate-session",
   "herdr-session",
-  // A child would open its own index, sync it and get the "Recent Sessions" primer,
-  // none of which a sub-agent's task needs.
-  "pi-session-search",
 ];
 
 function norm(p: string): string {
@@ -16,8 +13,9 @@ function norm(p: string): string {
 }
 
 /**
- * True for this extension itself (no recursion), wherever it is installed, for the
- * terminal trackers and for pi-session-search.
+ * True for this extension itself (no recursion), wherever it is installed, and for the
+ * terminal trackers. pi-session-search is loaded: it sees the child's session id
+ * (session-ids.ts) and answers its tools from the parent's index.
  * @param ownDir       folder of this extension's index.ts
  * @param resolvedPath path of the extension pi is about to load into the child
  */
