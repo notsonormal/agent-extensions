@@ -36,6 +36,7 @@ import { loadRoles, parseRole } from "./roles.ts";
 import { type Place, RunLimit } from "./run-limit.ts";
 import { selectKey } from "./selection.ts";
 import { skipInChild } from "./skip.ts";
+import { markSubagentSession, unmarkSubagentSession } from "./session-ids.ts";
 import {
   MAX_DEPTH,
   notOwnChildText,
@@ -249,36 +250,55 @@ test("the note for unregistered role tools is one line that names them, and empt
   assert.equal(unregisteredToolsText("researcher", []), "");
 });
 
-// A parent with pi-session-search, which a child does not load, and this extension, which it does not load either.
+// A parent with pi-session-search, which a child loads too, a terminal tracker, which it does not
+// load, and this extension, which it does not load either.
 const OWN = "/repo/pi/extensions/pi-inline-subagents";
 const SEARCH = "/home/u/.pi/agent/npm/node_modules/pi-session-search/dist/index.js";
+const TRACKER = "/repo/pi/extensions/annotate-session/index.ts";
 const REGISTERED: RegisteredTool[] = [
   { name: "read", extensionPath: "builtin:read" },
   { name: "bash", extensionPath: "builtin:bash" },
   { name: "session_search", extensionPath: SEARCH },
   { name: "session_list", extensionPath: SEARCH },
+  { name: "session_read", extensionPath: SEARCH },
+  { name: "track_terminal", extensionPath: TRACKER },
   { name: "web_search", extensionPath: "/home/u/.pi/agent/npm/node_modules/pi-web-access/index.ts" },
   ...SUBAGENT_TOOLS.map((name) => ({ name, extensionPath: `${OWN}/index.ts` })),
 ];
 const skipped = (p: string) => skipInChild(OWN, p);
 
 test("the tools of an extension a child does not load leave the parent's registered and active sets", () => {
-  const parent = loadableTools(["read", "bash", "session_search", ...SUBAGENT_TOOLS], REGISTERED, skipped);
-  assert.deepEqual(parent.registered, ["read", "bash", "web_search", ...SUBAGENT_TOOLS]);
+  const parent = loadableTools(["read", "bash", "track_terminal", ...SUBAGENT_TOOLS], REGISTERED, skipped);
+  assert.deepEqual(parent.registered, [
+    "read",
+    "bash",
+    "session_search",
+    "session_list",
+    "session_read",
+    "web_search",
+    ...SUBAGENT_TOOLS,
+  ]);
   assert.deepEqual(parent.active, ["read", "bash", ...SUBAGENT_TOOLS], "the sub-agent tools stay: the child gets them as customTools");
   // An active name with no registered tool is not the rule's business; toolsForChild handles it.
   assert.deepEqual(loadableTools(["read", "ghost"], REGISTERED, skipped).active, ["read", "ghost"]);
 });
 
 test("a role tool of an extension a child does not load is reported as unregistered", () => {
-  const parent = loadableTools(["read", "bash", "session_search", ...SUBAGENT_TOOLS], REGISTERED, skipped);
-  const tools = toolsForChild(parent, { tools: ["read", "session_search", "web_search", "subagent"] }, 1);
+  const parent = loadableTools(["read", "bash", "track_terminal", ...SUBAGENT_TOOLS], REGISTERED, skipped);
+  const tools = toolsForChild(parent, { tools: ["read", "track_terminal", "web_search", "subagent"] }, 1);
   assert.deepEqual(tools.allowed, ["read", "web_search", ...SUBAGENT_TOOLS]);
-  assert.deepEqual(tools.unregistered, ["session_search"]);
+  assert.deepEqual(tools.unregistered, ["track_terminal"]);
   // A child without a role list does not start with it, though the parent has it active.
   const plain = toolsForChild(parent, undefined, 1);
-  assert.ok(!plain.allowed.includes("session_search") && !plain.active.includes("session_search"));
+  assert.ok(!plain.allowed.includes("track_terminal") && !plain.active.includes("track_terminal"));
   assert.deepEqual(plain.active, ["read", "bash", ...SUBAGENT_TOOLS]);
+});
+
+test("a role that names the pi-session-search tools gets them", () => {
+  const parent = loadableTools(["read", "bash", "session_search", ...SUBAGENT_TOOLS], REGISTERED, skipped);
+  const tools = toolsForChild(parent, { tools: ["read", "session_list", "session_search", "session_read"] }, 1);
+  assert.deepEqual(tools.unregistered, []);
+  assert.deepEqual(tools.allowed.filter((t) => t.startsWith("session_")), ["session_list", "session_search", "session_read"]);
 });
 
 // ── tree ─────────────────────────────────────────────────────────────────────
@@ -470,12 +490,11 @@ test("a child skips the terminal trackers, by new and old name", () => {
   assert.equal(skipInChild(own, "/repo/.pi/extensions/herdr-session/index.ts"), true);
 });
 
-test("a child skips pi-session-search, as a local folder or an npm package", () => {
+test("a child loads pi-session-search, as a local folder or an npm package", () => {
   const own = "/a/pi-inline-subagents";
-  assert.equal(skipInChild(own, "/workspace/pi-session-search"), true);
-  assert.equal(skipInChild(own, "/workspace/pi-session-search/dist/index.js"), true);
-  assert.equal(skipInChild(own, "/home/u/.pi/agent/npm/node_modules/pi-session-search/dist/index.js"), true);
-  assert.equal(skipInChild(own, "/workspace/pi-session-search-extra/index.ts"), false);
+  assert.equal(skipInChild(own, "/workspace/pi-session-search"), false);
+  assert.equal(skipInChild(own, "/workspace/pi-session-search/dist/index.js"), false);
+  assert.equal(skipInChild(own, "/home/u/.pi/agent/npm/node_modules/pi-session-search/dist/index.js"), false);
 });
 
 test("a child loads other extensions, also ones with a similar folder name", () => {
@@ -883,4 +902,20 @@ test("parents that give their place up around their children cannot deadlock the
   await Promise.all([parent("p1"), parent("p2")]);
   assert.deepEqual([...finished].sort(), ["p1", "p1-k1", "p1-k2", "p2", "p2-k1", "p2-k2"]);
   assert.deepEqual(folders(root).sort(), ["other0", "other1", "other2"]);
+});
+
+// ── session ids of sub-agent sessions ────────────────────────────────────────
+
+test("a sub-agent session id is in the shared set from its mark to its last unmark", () => {
+  const set = () => (globalThis as any)[Symbol.for("pi.subagentSessionIds")] as Set<string>;
+  markSubagentSession("s1");
+  assert.equal(set().has("s1"), true);
+  // A continued child: a new session with the same id starts while the old one still ends.
+  markSubagentSession("s1");
+  unmarkSubagentSession("s1");
+  assert.equal(set().has("s1"), true, "the new session keeps the mark");
+  unmarkSubagentSession("s1");
+  assert.equal(set().has("s1"), false);
+  unmarkSubagentSession("never-marked");
+  assert.equal(set().has("never-marked"), false);
 });

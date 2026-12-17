@@ -53,7 +53,7 @@ const VIEW_KEY = "alt+a";
 /** This extension's folder, wherever pi installed it (project, package clone, global). */
 const OWN_DIR = path.dirname(fileURLToPath(import.meta.url));
 
-/** The child must not load this extension (no recursion), terminal trackers or pi-session-search. */
+/** The child must not load this extension (no recursion), or terminal trackers. */
 function skipExtension(resolvedPath: string): boolean {
   return skipInChild(OWN_DIR, resolvedPath);
 }

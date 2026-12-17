@@ -30,6 +30,7 @@ import { BackgroundAnswers, takeAnswerMessage } from "./answers.ts";
 import { childRequestOptions } from "./cache.ts";
 import { errorText, formatElapsed, formatTokens, modelId, type Source, type Steer } from "./format.ts";
 import { PlaceHolder } from "./place-holder.ts";
+import { markSubagentSession, unmarkSubagentSession } from "./session-ids.ts";
 import { pinTask } from "./pin-task.ts";
 import type { RunLimit } from "./run-limit.ts";
 import type { Caller } from "./tools.ts";
@@ -55,7 +56,7 @@ export interface ChildOptions {
   /** The tools it may register and those active at its start (toolsForChild). */
   tools: Pick<ChildTools, "allowed" | "active">;
   rolePrompt?: string;
-  /** Extension files the child must not load (this extension, terminal trackers, pi-session-search). */
+  /** Extension files the child must not load (this extension, terminal trackers). */
   skipExtensions: (resolvedPath: string) => boolean;
   /** The run limit the child takes its places from. */
   runLimit: RunLimit;
@@ -417,6 +418,9 @@ export class Child implements Caller {
       }),
     });
     await resourceLoader.reload();
+    // Extensions such as pi-session-search see from this that the session is a sub-agent's
+    // (session-ids.ts). Marked before they start, in createAgentSession / bindExtensions.
+    markSubagentSession(sessionManager.getSessionId());
 
     const { session } = await createAgentSession({
       cwd: o.cwd,
@@ -463,7 +467,11 @@ export class Child implements Caller {
     this.emit();
     // Not awaited: a slow or hung shutdown handler of an extension must not hold
     // back the answer. endSession never throws.
-    if (this.session) void endSession(this.session);
+    const ended = this.session;
+    if (ended) {
+      const id = ended.sessionManager.getSessionId();
+      void endSession(ended).then(() => unmarkSubagentSession(id));
+    }
   }
 
   /** Frees the messages of a child the lists dropped. Its record and session file stay, so it can be continued. */
