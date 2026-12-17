@@ -7,7 +7,7 @@ mods for the Herdr desktop app that work with them.
 |---|---|---|
 | pi-inline-subagents | [`pi/extensions/pi-inline-subagents`](pi/extensions/pi-inline-subagents/) | In-process sub-agents with a full-screen live view, in the style of Claude Code. Foreground or background, named roles, steering. |
 | pi-herdr-delegate | [`pi/extensions/pi-herdr-delegate`](pi/extensions/pi-herdr-delegate/) | Sub-agents as real pi processes in Herdr TUI panes, with a queue per provider and a spare model. Works only inside the Herdr TUI, not in Herdr desktop terminals. |
-| rate-limit-wait | [`pi/extensions/rate-limit-wait`](pi/extensions/rate-limit-wait/) | Holds a run at the Anthropic 5-hour limit and continues it after the reset. Writes the state file that pi-herdr-delegate reads. |
+| rate-limit-wait | [`pi/extensions/rate-limit-wait`](pi/extensions/rate-limit-wait/) | Waits out the Anthropic 5-hour limit and continues the run after the reset, compacting a large context before a long wait. Writes the state file that pi-herdr-delegate reads. |
 | annotate-session | [`pi/extensions/annotate-session`](pi/extensions/annotate-session/) | Records which session file the pi in a Herdr terminal writes. Needed by the annotate mod. |
 | annotate (Herdr mod) | [`herdr-app/mods/annotate`](herdr-app/mods/annotate/) | Annotate pi's replies in the Herdr desktop app (👍, 💬, ✗ per block or selection) and send the notes to pi, in the format of Herdr Annotate. |
 

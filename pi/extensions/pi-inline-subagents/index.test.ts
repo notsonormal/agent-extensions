@@ -36,7 +36,7 @@ import { loadRoles, parseRole } from "./roles.ts";
 import { type Place, RunLimit } from "./run-limit.ts";
 import { selectKey } from "./selection.ts";
 import { skipInChild } from "./skip.ts";
-import { markSubagentSession, unmarkSubagentSession } from "./session-ids.ts";
+import { isSubagentSession, markSubagentSession, unmarkSubagentSession } from "./session-ids.ts";
 import {
   MAX_DEPTH,
   notOwnChildText,
@@ -918,4 +918,16 @@ test("a sub-agent session id is in the shared set from its mark to its last unma
   assert.equal(set().has("s1"), false);
   unmarkSubagentSession("never-marked");
   assert.equal(set().has("never-marked"), false);
+});
+
+test("isSubagentSession reads the shared set", () => {
+  assert.equal(isSubagentSession("s3"), false);
+  markSubagentSession("s3");
+  assert.equal(isSubagentSession("s3"), true);
+  // Another copy of this module marks through the same slot.
+  ((globalThis as any)[Symbol.for("pi.subagentSessionIds")] as Set<string>).add("s4");
+  assert.equal(isSubagentSession("s4"), true);
+  unmarkSubagentSession("s3");
+  ((globalThis as any)[Symbol.for("pi.subagentSessionIds")] as Set<string>).delete("s4");
+  assert.equal(isSubagentSession("s3"), false);
 });

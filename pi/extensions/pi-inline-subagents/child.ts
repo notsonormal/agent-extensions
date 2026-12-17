@@ -30,6 +30,7 @@ import { BackgroundAnswers, takeAnswerMessage } from "./answers.ts";
 import { childRequestOptions } from "./cache.ts";
 import { errorText, formatElapsed, formatTokens, modelId, type Source, type Steer } from "./format.ts";
 import { PlaceHolder } from "./place-holder.ts";
+import { pendingResume } from "../rate-limit-wait/resume-slot.ts";
 import { markSubagentSession, unmarkSubagentSession } from "./session-ids.ts";
 import { pinTask } from "./pin-task.ts";
 import type { RunLimit } from "./run-limit.ts";
@@ -112,12 +113,17 @@ export class Child implements Caller {
   private listeners = new Set<(event?: AgentSessionEvent) => void>();
   private unsubscribe?: () => void;
   private abortRequested = false;
+  /** Resolves when the current run is stopped, so a wait that nothing else ends can give up. */
+  private stopped = deferred();
   /** Its place in the run limit of its provider, given up while it waits on its kids. */
   private readonly places: PlaceHolder;
   /** Answers of its background kids for the current run. */
   readonly answers = new BackgroundAnswers();
 
-  constructor(private readonly options: ChildOptions) {
+  private readonly options: ChildOptions;
+
+  constructor(options: ChildOptions) {
+    this.options = options;
     this.id = options.id;
     this.parent = options.parent;
     this.depth = options.depth;
@@ -227,6 +233,7 @@ export class Child implements Caller {
     this.error = undefined;
     this.stoppedBy = undefined;
     this.abortRequested = false;
+    this.stopped = deferred();
     this.dismissed = false;
     this.steers = [];
     this.started = Date.now();
@@ -338,13 +345,13 @@ export class Child implements Caller {
    */
   private async turns(session: AgentSession, prompt: string): Promise<void> {
     await session.prompt(prompt, { expandPromptTemplates: false });
-    await session.waitForIdle();
+    await this.untilDone(session);
     for (;;) {
       if (this.abortRequested) return;
       const message = takeAnswerMessage(this.answers, true);
       if (message) {
         await session.sendCustomMessage(message, { triggerTurn: true });
-        await session.waitForIdle();
+        await this.untilDone(session);
         continue;
       }
       if (!this.answers.pending) return;
@@ -494,9 +501,31 @@ export class Child implements Caller {
     return true;
   }
 
+  /**
+   * Waits until the session is idle with no rate-limit resume pending. A run that
+   * settled at the rate limit for a compact-and-resume wait (rate-limit-wait) is not
+   * finished: it continues at the reset, maybe hours later. The child keeps its place
+   * in the run limit: a child that took it would hit the same limit, and the resume
+   * run starts before this wait ends.
+   */
+  private async untilDone(session: AgentSession): Promise<void> {
+    await session.waitForIdle();
+    for (;;) {
+      if (this.abortRequested) return;
+      const resume = pendingResume(session.sessionManager.getSessionId());
+      if (!resume) return;
+      this.activity = "waiting for rate limit reset";
+      this.emit();
+      await Promise.race([resume, this.stopped.promise]);
+      if (this.status === "running") this.activity = "running";
+      await session.waitForIdle();
+    }
+  }
+
   /** Marks the child stopped at once, so its run loop and its parent's see it before the session aborts. */
   markStopped(by: Source): void {
     this.abortRequested = true;
+    this.stopped.resolve();
     this.stoppedBy ??= by;
     // A queued place is given up at once, and the run loop stops waiting for answers.
     this.places.stop();
@@ -544,6 +573,12 @@ async function endSession(session: AgentSession): Promise<void> {
   } catch {
     // Already disposed.
   }
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
 }
 
 function queuedActivity(place: number): string {

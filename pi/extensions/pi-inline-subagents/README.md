@@ -159,6 +159,8 @@ places (`run-limit.ts`). Each sub-agent writes a job folder
 - **The wait rule.** The limit counts every level. A sub-agent gives its place up while
   it waits on its own sub-agents: during a foreground `subagent` or `subagent_send`
   call, while it waits for background answers, and during `subagent_wait`. Its row then says `waiting for a3`.
+  It keeps its place while rate-limit-wait waits for the limit reset after a compaction (row: `waiting for rate
+  limit reset`): a sub-agent that took the place would hit the same limit.
   When the wait ends, it claims a place again with the time it first queued, so it is
   first in its provider's queue (`queued · place N` if the provider is full). Once it
   has the place, its row says `running` until its next step. With parallel waits, the
@@ -270,7 +272,7 @@ to the sub-agent's system prompt. Other keys, such as `permission`, are ignored.
 | `tools.ts` | `subagent`, `subagent_send`, `subagent_wait` and `subagent_stop`, made for one caller (the main session or a sub-agent) |
 | `tree.ts` | Depth limit, the tools of a new sub-agent (without those of extensions it does not load), ownership, stop order, tree order and the sub-agent prompt (pure, no pi imports) |
 | `widget.ts` | The list below the editor |
-| `child.ts` | One sub-agent: session creation, run loop with background answers, continue, steer, stop of a subtree |
+| `child.ts` | One sub-agent: session creation, run loop with background answers and rate-limit resumes, continue, steer, stop of a subtree |
 | `place-holder.ts` | A sub-agent's place in the run limit over its runs: given up during waits, claimed back after (no pi imports) |
 | `answers.ts` | The answers of a parent's background sub-agents, by sub-agent id and per run, and the message that brings them in (pure, no pi imports) |
 | `viewer.ts` | Full-screen view and steer input |
