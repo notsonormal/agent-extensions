@@ -6,8 +6,10 @@
 // include the diff. Pi's edit tool, plan mode and permissions stay unchanged:
 // nothing is registered or replaced here.
 //
-// Oppi (https://github.com/huggingface/oppi, extension/oppi.ts) reports re-reads
-// after 15-27% of edits with a bare success message, versus 9-12% with a diff.
+// The "What changes, and why" table in Oppi's README
+// (https://github.com/huggingface/oppi#what-changes-and-why) gives Oppi's
+// leaderboard figures: re-reads after 15-27% of edits with a bare success
+// message, versus 9-12% with a diff.
 //
 // The diff is cut at 3,000 characters with a note to read the file for the
 // rest. A failed edit, a missing or empty diff, or a non-edit tool leaves the

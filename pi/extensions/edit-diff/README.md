@@ -16,27 +16,13 @@ registered or replaced. A diff over 3,000 characters is cut with a note to read
 the file for the rest. Failed edits, missing or empty diffs, and other tools
 leave the result unchanged.
 
-Oppi (https://github.com/huggingface/oppi) reports re-reads after 15-27% of
-edits with a bare success message, versus 9-12% when the result includes a diff.
-
-## Load it
-
-The root package lists this extension. In `settings.json` either load the whole
-package or filter to it:
-
-```json
-{
-  "packages": [
-    {
-      "source": "git:github.com/notsonormal/agent-extensions@<tag>",
-      "extensions": ["pi/extensions/edit-diff/index.ts"]
-    }
-  ]
-}
-```
+The "What changes, and why" table in Oppi's README
+(https://github.com/huggingface/oppi#what-changes-and-why) gives Oppi's figures:
+re-reads after 15-27% of edits with a bare success message, versus 9-12% when
+the result includes a diff. Those are Oppi's leaderboard figures, not ours.
 
 ## Tests
 
 ```
-node --test pi/extensions/edit-diff/format.test.ts
+node --test pi/extensions/edit-diff/*.test.ts
 ```
