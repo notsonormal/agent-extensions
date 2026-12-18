@@ -10,10 +10,6 @@
 // (https://github.com/huggingface/oppi#what-changes-and-why) gives Oppi's
 // leaderboard figures: re-reads after 15-27% of edits with a bare success
 // message, versus 9-12% with a diff.
-//
-// The diff is cut at 3,000 characters with a note to read the file for the
-// rest. A failed edit, a missing or empty diff, or a non-edit tool leaves the
-// result unchanged. Other content blocks stay in place.
 
 import { isEditToolResult, type ExtensionAPI, type ToolResultEvent, type ToolResultEventResult } from "@earendil-works/pi-coding-agent";
 import { editResultText } from "./format.ts";
@@ -25,7 +21,7 @@ export function rewriteEditResult(event: ToolResultEvent): ToolResultEventResult
 	const index = event.content.findIndex((block) => block.type === "text");
 	if (index === -1) return undefined;
 	const path = String(event.input.path ?? "");
-	const editCount = Array.isArray(event.input.edits) ? event.input.edits.length : 1;
+	const editCount = (event.input.edits as unknown[]).length;
 	const content = [...event.content];
 	content[index] = { type: "text", text: editResultText(path, editCount, diff) };
 	return { content };

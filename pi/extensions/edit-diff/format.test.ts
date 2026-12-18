@@ -19,7 +19,7 @@ test("a diff gives the edit summary followed by the diff, singular and plural", 
 	);
 });
 
-test("a diff over 3,000 characters is cut at 3,000 with a note; exactly 3,000 is not cut", () => {
+test("a diff over the limit is cut at the limit with a note; exactly the limit is not cut", () => {
 	const exact = "x".repeat(DIFF_CHAR_LIMIT);
 	assert.equal(clipDiff(exact), exact);
 	const longer = "y".repeat(DIFF_CHAR_LIMIT + 1);
