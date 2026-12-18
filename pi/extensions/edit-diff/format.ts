@@ -10,6 +10,6 @@ export function clipDiff(diff: string): string {
 }
 
 export function editResultText(path: string, editCount: number, diff: string): string {
-	const n = editCount === 1 ? "replacement" : "replacements";
-	return `Edited ${path} (${editCount} ${n}). Changed lines (- old, + new):\n${clipDiff(diff)}`;
+	const replacementWord = editCount === 1 ? "replacement" : "replacements";
+	return `Edited ${path} (${editCount} ${replacementWord}). Changed lines (- old, + new):\n${clipDiff(diff)}`;
 }

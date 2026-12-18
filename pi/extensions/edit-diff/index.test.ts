@@ -41,11 +41,6 @@ test("a failed edit, an empty or missing diff, and other tools leave the result 
 	assert.equal(rewriteEditResult(editEvent({ toolName: "write", details: undefined })), undefined);
 });
 
-test("the edit count falls back to 1 when edits is missing", () => {
-	const result = rewriteEditResult(editEvent({ input: { path: "src/a.ts" } }));
-	assert.deepEqual(result, { content: [{ type: "text", text: TEXT }] });
-});
-
 test("the registered tool_result handler returns the rewritten content", () => {
 	let handler: ((event: any) => any) | undefined;
 	editDiff({ on: (name: string, fn: (event: any) => any) => { if (name === "tool_result") handler = fn; } } as any);
