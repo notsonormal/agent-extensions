@@ -1,20 +1,32 @@
 #!/usr/bin/env node
 // Measures how often a coding agent re-reads a file just after editing it in pi session logs.
-// For each successful edit on path P (result not an error and starting with "Successfully replaced"),
-// a re-read is a read of the same normalised path P, or a bash command naming P's basename with
-// cat, sed -n, head, tail, grep or nl, within the next 3 tool calls of the same session (same agent).
+// An edit result is classed as a bare success ("Successfully replaced..."), a shown diff
+// (edit-diff's "Edited <path> (<n> replacement). Changed lines (- old, + new):" format), or
+// excluded (neither format, counted separately).
+// For each successful edit of path P, a re-read is a read tool call on P, or a bash segment whose
+// first word is cat, head, tail, nl, grep, rg, or sed with -n and that names P by absolute path,
+// cwd-relative path, a path suffix of at least the parent folder plus basename, or a whole-word
+// basename argument, within the next 3 tool calls of the same session (same agent).
 // Usage: node scripts/edit-rereads.mjs [--since YYYY-MM-DD] [session-folder ...]
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const HOME = os.homedir();
+const AGENT_DIR = path.join(HOME, '.pi/agent');
 const DEFAULT_FOLDERS = [
-  path.join(HOME, '.pi/agent/sessions'),
-  path.join(HOME, '.pi/agent/sessions-remote/wsl'),
+  path.join(AGENT_DIR, 'sessions'),
+  path.join(AGENT_DIR, 'sessions-remote/wsl'),
 ];
-const READ_CMD_RE = /\b(?:cat|head|tail|grep|nl)\b|\bsed\s+-n\b/;
+
+export const BARE_SUCCESS_RESULT = 'bare success';
+export const DIFF_SHOWN_RESULT = 'diff shown';
+export const EDIT_RESULT_KINDS = [BARE_SUCCESS_RESULT, DIFF_SHOWN_RESULT];
+const EDIT_DIFF_FORMAT = /^Edited .+ \(\d+ replacements?\)\. Changed lines \(- old, \+ new\):\n/;
+
+const SIMPLE_READ_COMMANDS = new Set(['cat', 'head', 'tail', 'nl', 'grep', 'rg']);
 
 function usage() {
   console.error(
@@ -22,6 +34,14 @@ function usage() {
       'Defaults: ~/.pi/agent/sessions and ~/.pi/agent/sessions-remote/wsl\n' +
       '--since includes only sessions whose header timestamp is on or after that UTC date.',
   );
+}
+
+function parseSinceDate(value) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    console.error('Invalid --since value; expected YYYY-MM-DD');
+    process.exit(2);
+  }
+  return value;
 }
 
 function parseArgs(argv) {
@@ -33,17 +53,9 @@ function parseArgs(argv) {
       usage();
       process.exit(0);
     } else if (a === '--since') {
-      since = argv[++i];
-      if (!since || !/^\d{4}-\d{2}-\d{2}$/.test(since)) {
-        console.error('Invalid --since value; expected YYYY-MM-DD');
-        process.exit(2);
-      }
+      since = parseSinceDate(argv[++i]);
     } else if (a.startsWith('--since=')) {
-      since = a.slice('--since='.length);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(since)) {
-        console.error('Invalid --since value; expected YYYY-MM-DD');
-        process.exit(2);
-      }
+      since = parseSinceDate(a.slice('--since='.length));
     } else if (a.startsWith('-')) {
       console.error(`Unknown option: ${a}`);
       usage();
@@ -52,16 +64,18 @@ function parseArgs(argv) {
       folders.push(a);
     }
   }
-  const expanded = (folders.length ? folders : DEFAULT_FOLDERS).map((f) =>
-    f.startsWith('~') ? path.join(HOME, f.slice(1)) : f,
+  const expanded = (folders.length ? folders : DEFAULT_FOLDERS).map((folder) =>
+    folder.startsWith('~') ? path.join(HOME, folder.slice(1)) : folder,
   );
   return { since, folders: expanded };
 }
 
-function machineFor(root) {
-  const norm = root.replace(/\\/g, '/');
-  if (/sessions-remote|\/wsl(?:\/|$)/.test(norm)) return 'wsl';
-  return 'minipc';
+export function sessionFolderLabel(folder) {
+  const relative = path.relative(AGENT_DIR, folder);
+  if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) {
+    return relative.split(path.sep).join('/');
+  }
+  return folder;
 }
 
 function findJsonlFiles(dir) {
@@ -88,13 +102,70 @@ function findJsonlFiles(dir) {
 
 function normalizePath(cwd, rawPath) {
   if (typeof rawPath !== 'string' || !rawPath) return null;
-  let p = rawPath;
-  if (p === '~' || p.startsWith('~/')) {
+  let candidate = rawPath;
+  if (candidate === '~' || candidate.startsWith('~/')) {
     const homeMatch = /^\/home\/[^/]+/.exec(cwd || '');
     const home = homeMatch ? homeMatch[0] : HOME;
-    p = p === '~' ? home : path.posix.join(home, p.slice(2));
+    candidate = candidate === '~' ? home : path.posix.join(home, candidate.slice(2));
   }
-  return path.posix.resolve(cwd || '/', p);
+  return path.posix.resolve(cwd || '/', candidate);
+}
+
+export function isReadToolPathMatch(rawPath, editPath, cwd) {
+  return normalizePath(cwd, rawPath) === editPath;
+}
+
+export function classifyEditResult(text) {
+  if (typeof text !== 'string') return null;
+  if (text.trimStart().startsWith('Successfully replaced')) return BARE_SUCCESS_RESULT;
+  if (EDIT_DIFF_FORMAT.test(text)) return DIFF_SHOWN_RESULT;
+  return null;
+}
+
+export function splitBashSegments(command) {
+  return command
+    .split(/&&|\|\||[;|\n]/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+}
+
+function tokenizeShellSegment(segment) {
+  const tokens = [];
+  for (const match of segment.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
+    tokens.push(match[1] ?? match[2] ?? match[3]);
+  }
+  return tokens;
+}
+
+function isReadCommandTokens(tokens) {
+  const [command, ...args] = tokens;
+  if (SIMPLE_READ_COMMANDS.has(command)) return true;
+  if (command !== 'sed') return false;
+  return args.some((argument) => /^-[A-Za-z]*n[A-Za-z]*$/.test(argument));
+}
+
+function argumentNamesPath(argument, editPath, cwd) {
+  if (!argument) return false;
+  const basename = path.posix.basename(editPath);
+  if (argument === basename) return true;
+  if (normalizePath(cwd, argument) === editPath) return true;
+  if (argument.startsWith('/') || argument.startsWith('~')) return false;
+  const relativePath = argument.replace(/^\.\//, '');
+  if (!relativePath.includes('/')) return false;
+  return editPath.endsWith(`/${relativePath}`);
+}
+
+export function isBashSegmentReread(segment, editPath, cwd) {
+  const tokens = tokenizeShellSegment(segment);
+  if (!tokens.length || !isReadCommandTokens(tokens)) return false;
+  return tokens.slice(1).some((argument) => argumentNamesPath(argument, editPath, cwd));
+}
+
+export function isBashCommandReread(command, editPath, cwd) {
+  if (typeof command !== 'string') return false;
+  return splitBashSegments(command).some((segment) =>
+    isBashSegmentReread(segment, editPath, cwd),
+  );
 }
 
 function parseArgsObject(raw) {
@@ -113,32 +184,52 @@ function parseArgsObject(raw) {
 function resultText(message) {
   if (Array.isArray(message.content)) {
     return message.content
-      .filter((c) => c && typeof c === 'object' && typeof c.text === 'string')
-      .map((c) => c.text)
+      .filter((content) => content && typeof content === 'object' && typeof content.text === 'string')
+      .map((content) => content.text)
       .join('');
   }
   return typeof message.content === 'string' ? message.content : '';
 }
 
 function newTally() {
-  return { edits: 0, read1: 0, rb1: 0, read3: 0, rb3: 0, bash3: 0 };
+  return {
+    edits: 0,
+    readWithin1: 0,
+    readOrBashWithin1: 0,
+    readWithin3: 0,
+    readOrBashWithin3: 0,
+    bashWithin3: 0,
+  };
+}
+
+function newResultTallies() {
+  return Object.fromEntries(EDIT_RESULT_KINDS.map((resultKind) => [resultKind, newTally()]));
 }
 
 function addTally(target, source) {
   target.edits += source.edits;
-  target.read1 += source.read1;
-  target.rb1 += source.rb1;
-  target.read3 += source.read3;
-  target.rb3 += source.rb3;
-  target.bash3 += source.bash3;
+  target.readWithin1 += source.readWithin1;
+  target.readOrBashWithin1 += source.readOrBashWithin1;
+  target.readWithin3 += source.readWithin3;
+  target.readOrBashWithin3 += source.readOrBashWithin3;
+  target.bashWithin3 += source.bashWithin3;
 }
 
-function processSession(file, machine, since, stats) {
+function addEditOutcome(tally, outcome) {
+  tally.edits++;
+  if (outcome.readWithin1) tally.readWithin1++;
+  if (outcome.readOrBashWithin1) tally.readOrBashWithin1++;
+  if (outcome.readWithin3) tally.readWithin3++;
+  if (outcome.readOrBashWithin3) tally.readOrBashWithin3++;
+  if (outcome.bashWithin3) tally.bashWithin3++;
+}
+
+function parseSessionFile(file) {
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf8');
   } catch {
-    return;
+    return null;
   }
   const entries = [];
   let parseErrors = 0;
@@ -150,254 +241,280 @@ function processSession(file, machine, since, stats) {
       parseErrors++;
     }
   }
+  return { entries, parseErrors };
+}
+
+function buildBranchPaths(entries) {
+  const entryIndexById = new Map();
+  entries.forEach((entry, index) => {
+    if (entry && entry.id != null) entryIndexById.set(entry.id, index);
+  });
+  const parentOf = new Map();
+  const children = new Map();
+  entries.forEach((entry, index) => {
+    const parentId = entry ? entry.parentId : null;
+    if (parentId != null && entryIndexById.has(parentId) && entryIndexById.get(parentId) !== index) {
+      const parent = entryIndexById.get(parentId);
+      parentOf.set(index, parent);
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(index);
+    }
+  });
+  const leaves = [];
+  entries.forEach((_, index) => {
+    if (!children.has(index)) leaves.push(index);
+  });
+  const branchPaths = [];
+  for (const leaf of leaves) {
+    const pathIndices = [];
+    let current = leaf;
+    while (current != null) {
+      pathIndices.push(current);
+      current = parentOf.has(current) ? parentOf.get(current) : null;
+    }
+    pathIndices.reverse();
+    if (pathIndices.length === 1 && entries[pathIndices[0]]?.type === 'session') continue;
+    branchPaths.push(pathIndices);
+  }
+  return branchPaths;
+}
+
+function collectToolCalls(entries, branchPath) {
+  const toolCalls = [];
+  for (let position = 0; position < branchPath.length; position++) {
+    const entryIndex = branchPath[position];
+    const entry = entries[entryIndex];
+    if (!entry || entry.type !== 'message') continue;
+    const message = entry.message;
+    if (!message || message.role !== 'assistant' || !Array.isArray(message.content)) continue;
+    let toolCallIndex = 0;
+    for (const content of message.content) {
+      if (!content || content.type !== 'toolCall') continue;
+      toolCalls.push({
+        position,
+        entryIndex,
+        toolCallIndex,
+        name: content.name,
+        args: parseArgsObject(content.arguments),
+        id: content.id,
+        model: message.model || 'unknown',
+      });
+      toolCallIndex++;
+    }
+  }
+  return toolCalls;
+}
+
+function collectToolResults(entries, branchPath) {
+  const resultsById = new Map();
+  for (let position = 0; position < branchPath.length; position++) {
+    const entryIndex = branchPath[position];
+    const entry = entries[entryIndex];
+    if (!entry || entry.type !== 'message') continue;
+    const message = entry.message;
+    if (!message || message.role !== 'toolResult' || !message.toolCallId) continue;
+    const candidateResults = resultsById.get(message.toolCallId) || [];
+    candidateResults.push({
+      position,
+      entryIndex,
+      isError: !!message.isError,
+      text: resultText(message),
+    });
+    resultsById.set(message.toolCallId, candidateResults);
+  }
+  return resultsById;
+}
+
+function pairToolCallsWithResults(toolCalls, resultsById) {
+  const usedResultEntries = new Set();
+  for (const toolCall of toolCalls) {
+    if (!toolCall.id) continue;
+    const candidateResults = resultsById.get(toolCall.id);
+    if (!candidateResults) continue;
+    for (const result of candidateResults) {
+      if (result.position > toolCall.position && !usedResultEntries.has(result.entryIndex)) {
+        usedResultEntries.add(result.entryIndex);
+        toolCall.result = result;
+        break;
+      }
+    }
+  }
+}
+
+function classifyBranchEdits(toolCalls, cwd) {
+  const editOutcomes = new Map();
+  const failedKeys = new Set();
+  const excludedKeys = new Set();
+  for (let toolCallIndex = 0; toolCallIndex < toolCalls.length; toolCallIndex++) {
+    const toolCall = toolCalls[toolCallIndex];
+    if (toolCall.name !== 'edit') continue;
+    const result = toolCall.result;
+    if (!result) continue;
+    const editKey = `${toolCall.entryIndex}:${toolCall.toolCallIndex}`;
+    if (result.isError) {
+      failedKeys.add(editKey);
+      continue;
+    }
+    const rawPath = toolCall.args.path ?? toolCall.args.file_path;
+    const editPath = normalizePath(cwd, rawPath);
+    if (!editPath) continue;
+    const resultKind = classifyEditResult(result.text);
+    if (!resultKind) {
+      excludedKeys.add(editKey);
+      continue;
+    }
+
+    let firstNextToolCallIndex = -1;
+    for (let nextToolCallIndex = toolCallIndex + 1; nextToolCallIndex < toolCalls.length; nextToolCallIndex++) {
+      if (toolCalls[nextToolCallIndex].position > result.position) {
+        firstNextToolCallIndex = nextToolCallIndex;
+        break;
+      }
+    }
+    const nextThree =
+      firstNextToolCallIndex === -1 ? [] : toolCalls.slice(firstNextToolCallIndex, firstNextToolCallIndex + 3);
+
+    const isReadMatch = (candidate) =>
+      candidate.name === 'read' &&
+      isReadToolPathMatch(candidate.args.path ?? candidate.args.file_path, editPath, cwd);
+    const isBashMatch = (candidate) =>
+      candidate.name === 'bash' && isBashCommandReread(candidate.args.command, editPath, cwd);
+
+    const readFirst = nextThree.length > 0 && isReadMatch(nextThree[0]);
+    const bashFirst = nextThree.length > 0 && isBashMatch(nextThree[0]);
+    const readWithin3 = nextThree.some(isReadMatch);
+    const bashWithin3 = nextThree.some(isBashMatch);
+    editOutcomes.set(editKey, {
+      resultKind,
+      model: toolCall.model,
+      readWithin1: readFirst,
+      readOrBashWithin1: readFirst || bashFirst,
+      readWithin3,
+      readOrBashWithin3: readWithin3 || bashWithin3,
+      bashWithin3,
+    });
+  }
+  return { editOutcomes, failedKeys, excludedKeys };
+}
+
+function mergeEditOutcomes(target, source) {
+  for (const [editKey, outcome] of source) {
+    const existing = target.get(editKey);
+    if (!existing) {
+      target.set(editKey, { ...outcome });
+      continue;
+    }
+    existing.readWithin1 ||= outcome.readWithin1;
+    existing.readOrBashWithin1 ||= outcome.readOrBashWithin1;
+    existing.readWithin3 ||= outcome.readWithin3;
+    existing.readOrBashWithin3 ||= outcome.readOrBashWithin3;
+    existing.bashWithin3 ||= outcome.bashWithin3;
+  }
+}
+
+function addOutcomesToTallies(editOutcomes, stats, folderStats) {
+  for (const outcome of editOutcomes.values()) {
+    addEditOutcome(stats.byResult[outcome.resultKind], outcome);
+    addEditOutcome(folderStats.byResult[outcome.resultKind], outcome);
+    let modelResultTallies = stats.byModel.get(outcome.model);
+    if (!modelResultTallies) {
+      modelResultTallies = newResultTallies();
+      stats.byModel.set(outcome.model, modelResultTallies);
+    }
+    addEditOutcome(modelResultTallies[outcome.resultKind], outcome);
+  }
+}
+
+function processSession(file, folderLabel, since, stats) {
+  const parsed = parseSessionFile(file);
+  if (!parsed) return;
+  const { entries, parseErrors } = parsed;
+  stats.parseErrors += parseErrors;
   if (!entries.length) return;
 
-  const header = entries.find((e) => e && e.type === 'session') || entries[0];
-  const sessionTs = header.timestamp || entries.find((e) => e && e.timestamp)?.timestamp || '';
+  const header = entries.find((entry) => entry && entry.type === 'session') || entries[0];
+  const sessionTs = header.timestamp || entries.find((entry) => entry && entry.timestamp)?.timestamp || '';
   if (since && sessionTs.slice(0, 10) < since) return;
   const cwd = header.cwd || '/';
 
   stats.sessions++;
-  stats.byMachine[machine].sessions++;
+  const folderStats = stats.byFolder.get(folderLabel);
+  folderStats.sessions++;
   if (sessionTs) {
     if (!stats.minTs || sessionTs < stats.minTs) stats.minTs = sessionTs;
     if (!stats.maxTs || sessionTs > stats.maxTs) stats.maxTs = sessionTs;
   }
 
-  const byId = new Map();
-  entries.forEach((e, i) => {
-    if (e && e.id != null) byId.set(e.id, i);
-  });
-  const parentOf = new Map();
-  const children = new Map();
-  const roots = [];
-  entries.forEach((e, i) => {
-    const pid = e ? e.parentId : null;
-    if (pid != null && byId.has(pid) && byId.get(pid) !== i) {
-      const parent = byId.get(pid);
-      parentOf.set(i, parent);
-      if (!children.has(parent)) children.set(parent, []);
-      children.get(parent).push(i);
-    } else {
-      roots.push(i);
-    }
-  });
-
-  const leaves = [];
-  entries.forEach((_, i) => {
-    if (!children.has(i)) leaves.push(i);
-  });
-
+  const branchPaths = buildBranchPaths(entries);
   const editOutcomes = new Map();
-  const excludedKeys = new Set();
   const failedKeys = new Set();
-
-  for (const leaf of leaves) {
-    const pathIndices = [];
-    let cur = leaf;
-    while (cur != null) {
-      pathIndices.push(cur);
-      cur = parentOf.has(cur) ? parentOf.get(cur) : null;
-    }
-    pathIndices.reverse();
-    if (pathIndices.length === 1 && entries[pathIndices[0]]?.type === 'session') continue;
-
-    const pos = new Map();
-    pathIndices.forEach((idx, p) => pos.set(idx, p));
-
-    const events = [];
-    for (let p = 0; p < pathIndices.length; p++) {
-      const idx = pathIndices[p];
-      const e = entries[idx];
-      if (!e || e.type !== 'message') continue;
-      const m = e.message;
-      if (!m || m.role !== 'assistant' || !Array.isArray(m.content)) continue;
-      let ci = 0;
-      for (const c of m.content) {
-        if (!c || c.type !== 'toolCall') continue;
-        events.push({
-          pos: p,
-          entryIdx: idx,
-          ci,
-          name: c.name,
-          args: parseArgsObject(c.arguments),
-          id: c.id,
-          model: m.model || 'unknown',
-        });
-        ci++;
-      }
-    }
-
-    const resultsById = new Map();
-    for (let p = 0; p < pathIndices.length; p++) {
-      const idx = pathIndices[p];
-      const e = entries[idx];
-      if (!e || e.type !== 'message') continue;
-      const m = e.message;
-      if (!m || m.role !== 'toolResult' || !m.toolCallId) continue;
-      const list = resultsById.get(m.toolCallId) || [];
-      list.push({ pos: p, index: idx, isError: !!m.isError, text: resultText(m) });
-      resultsById.set(m.toolCallId, list);
-    }
-    const usedResults = new Set();
-    const matchedResult = new Map();
-    for (const ev of events) {
-      if (!ev.id) continue;
-      const list = resultsById.get(ev.id);
-      if (!list) continue;
-      for (const r of list) {
-        if (r.pos > ev.pos && !usedResults.has(r.index)) {
-          usedResults.add(r.index);
-          matchedResult.set(ev, r);
-          break;
-        }
-      }
-    }
-
-    for (let ei = 0; ei < events.length; ei++) {
-      const ev = events[ei];
-      if (ev.name !== 'edit') continue;
-      const res = matchedResult.get(ev) || null;
-      if (!res) continue;
-      const resultPos = res.pos;
-      const key = `${ev.entryIdx}:${ev.ci}`;
-      if (res.isError) {
-        if (!failedKeys.has(key)) {
-          failedKeys.add(key);
-          stats.failedEdits++;
-        }
-        continue;
-      }
-      const rawPath = ev.args.path ?? ev.args.file_path;
-      const editPath = normalizePath(cwd, rawPath);
-      if (!editPath) continue;
-      const startsWithOk = res.text.trimStart().startsWith('Successfully replaced');
-      if (!startsWithOk) {
-        if (!excludedKeys.has(key)) {
-          excludedKeys.add(key);
-          stats.excludedDiffEdits++;
-        }
-        continue;
-      }
-
-      let start = -1;
-      for (let k = ei + 1; k < events.length; k++) {
-        if (events[k].pos > resultPos) {
-          start = k;
-          break;
-        }
-      }
-      const next3 = start === -1 ? [] : events.slice(start, start + 3);
-      const base = path.posix.basename(editPath);
-
-      const isReadMatch = (e) => {
-        if (e.name !== 'read') return false;
-        const rp = normalizePath(cwd, e.args.path ?? e.args.file_path);
-        return rp === editPath;
-      };
-      const isBashMatch = (e) => {
-        if (e.name !== 'bash') return false;
-        const cmd = e.args.command;
-        if (typeof cmd !== 'string') return false;
-        return cmd.includes(base) && READ_CMD_RE.test(cmd);
-      };
-
-      const read1 = next3.length > 0 && isReadMatch(next3[0]);
-      const bash1 = next3.length > 0 && isBashMatch(next3[0]);
-      const read3 = next3.some(isReadMatch);
-      const bash3 = next3.some(isBashMatch);
-
-      let outcome = editOutcomes.get(key);
-      if (!outcome) {
-        outcome = {
-          model: ev.model,
-          read1: false,
-          rb1: false,
-          read3: false,
-          rb3: false,
-          bash3: false,
-        };
-        editOutcomes.set(key, outcome);
-      }
-      outcome.read1 ||= read1;
-      outcome.rb1 ||= read1 || bash1;
-      outcome.read3 ||= read3;
-      outcome.rb3 ||= read3 || bash3;
-      outcome.bash3 ||= bash3;
-    }
+  const excludedKeys = new Set();
+  for (const branchPath of branchPaths) {
+    const toolCalls = collectToolCalls(entries, branchPath);
+    const resultsById = collectToolResults(entries, branchPath);
+    pairToolCallsWithResults(toolCalls, resultsById);
+    const branchEdits = classifyBranchEdits(toolCalls, cwd);
+    for (const editKey of branchEdits.failedKeys) failedKeys.add(editKey);
+    for (const editKey of branchEdits.excludedKeys) excludedKeys.add(editKey);
+    mergeEditOutcomes(editOutcomes, branchEdits.editOutcomes);
   }
-
-  for (const outcome of editOutcomes.values()) {
-    stats.total.edits++;
-    if (outcome.read1) stats.total.read1++;
-    if (outcome.rb1) stats.total.rb1++;
-    if (outcome.read3) stats.total.read3++;
-    if (outcome.rb3) stats.total.rb3++;
-    if (outcome.bash3) stats.total.bash3++;
-
-    const mt = stats.byMachine[machine];
-    mt.edits++;
-    if (outcome.read1) mt.read1++;
-    if (outcome.rb1) mt.rb1++;
-    if (outcome.read3) mt.read3++;
-    if (outcome.rb3) mt.rb3++;
-    if (outcome.bash3) mt.bash3++;
-
-    if (!stats.byModel.has(outcome.model)) stats.byModel.set(outcome.model, newTally());
-    const mod = stats.byModel.get(outcome.model);
-    mod.edits++;
-    if (outcome.read1) mod.read1++;
-    if (outcome.rb1) mod.rb1++;
-    if (outcome.read3) mod.read3++;
-    if (outcome.rb3) mod.rb3++;
-    if (outcome.bash3) mod.bash3++;
-  }
-  stats.parseErrors += parseErrors;
+  stats.failedEdits += failedKeys.size;
+  stats.excludedEdits += excludedKeys.size;
+  addOutcomesToTallies(editOutcomes, stats, folderStats);
 }
 
-function pct(n, d) {
-  return d === 0 ? '0.0%' : `${((n / d) * 100).toFixed(1)}%`;
+function pct(numerator, denominator) {
+  return denominator === 0 ? '0.0%' : `${((numerator / denominator) * 100).toFixed(1)}%`;
 }
 
 function formatTable(rows) {
   const headers = [
     'Group',
+    'Result',
     'Edits',
-    'read<=3',
-    'read%',
-    'read+bash<=3',
-    'r+b%',
-    'bash<=3',
-    'read<=1',
-    'read%1',
-    'r+b<=1',
-    'r+b%1',
+    'read≤3',
+    'read≤3 %',
+    'read/bash≤3',
+    'read/bash≤3 %',
+    'bash≤3',
+    'read≤1',
+    'read≤1 %',
+    'read/bash≤1',
+    'read/bash≤1 %',
   ];
-  const cellRows = rows.map((r) => [
-    r.label,
-    String(r.t.edits),
-    String(r.t.read3),
-    pct(r.t.read3, r.t.edits),
-    String(r.t.rb3),
-    pct(r.t.rb3, r.t.edits),
-    String(r.t.bash3),
-    String(r.t.read1),
-    pct(r.t.read1, r.t.edits),
-    String(r.t.rb1),
-    pct(r.t.rb1, r.t.edits),
-  ]);
-  const widths = headers.map((h, i) =>
-    Math.max(h.length, ...cellRows.map((r) => r[i].length)),
+  const cellRows = rows.map((row) => {
+    const tally = row.tally;
+    return [
+      row.label,
+      row.resultKind,
+      String(tally.edits),
+      String(tally.readWithin3),
+      pct(tally.readWithin3, tally.edits),
+      String(tally.readOrBashWithin3),
+      pct(tally.readOrBashWithin3, tally.edits),
+      String(tally.bashWithin3),
+      String(tally.readWithin1),
+      pct(tally.readWithin1, tally.edits),
+      String(tally.readOrBashWithin1),
+      pct(tally.readOrBashWithin1, tally.edits),
+    ];
+  });
+  const widths = headers.map((header, index) =>
+    Math.max(header.length, ...cellRows.map((row) => row[index].length)),
   );
   const fmt = (row, rightAlign) =>
     row
-      .map((c, i) => (rightAlign && i > 0 ? c.padStart(widths[i]) : c.padEnd(widths[i])))
+      .map((cell, index) => (rightAlign && index > 1 ? cell.padStart(widths[index]) : cell.padEnd(widths[index])))
       .join('  ')
       .trimEnd();
   const lines = [fmt(headers, false)];
-  lines.push(widths.map((w) => '-'.repeat(w)).join('  '));
-  for (const r of cellRows) lines.push(fmt(r, true));
+  lines.push(widths.map((width) => '-'.repeat(width)).join('  '));
+  for (const row of cellRows) lines.push(fmt(row, true));
   return lines.join('\n');
+}
+
+function totalEdits(resultTallies) {
+  return EDIT_RESULT_KINDS.reduce((sum, resultKind) => sum + resultTallies[resultKind].edits, 0);
 }
 
 function main() {
@@ -407,47 +524,65 @@ function main() {
     minTs: '',
     maxTs: '',
     parseErrors: 0,
-    excludedDiffEdits: 0,
+    excludedEdits: 0,
     failedEdits: 0,
-    total: newTally(),
-    byMachine: { minipc: { ...newTally(), sessions: 0 }, wsl: { ...newTally(), sessions: 0 } },
+    byResult: newResultTallies(),
+    byFolder: new Map(),
     byModel: new Map(),
   };
 
-  let filesProcessed = 0;
   for (const folder of folders) {
     if (!fs.existsSync(folder)) {
       console.error(`Session folder not found: ${folder}`);
       continue;
     }
-    const machine = machineFor(folder);
+    const folderLabel = sessionFolderLabel(folder);
+    if (!stats.byFolder.has(folderLabel)) {
+      stats.byFolder.set(folderLabel, { sessions: 0, byResult: newResultTallies() });
+    }
     for (const file of findJsonlFiles(folder)) {
-      processSession(file, machine, since, stats);
-      filesProcessed++;
+      processSession(file, folderLabel, since, stats);
     }
   }
 
-  const modelRows = [...stats.byModel.entries()].sort((a, b) => b[1].edits - a[1].edits);
-  const otherTally = newTally();
-  const majorModels = [];
-  for (const [model, tally] of modelRows) {
-    if (tally.edits < 50) addTally(otherTally, tally);
-    else majorModels.push({ label: `model: ${model}`, t: tally });
+  const rows = [];
+  const addGroupRows = (label, resultTallies, includeEmpty) => {
+    for (const resultKind of EDIT_RESULT_KINDS) {
+      const tally = resultTallies[resultKind];
+      if (includeEmpty || tally.edits > 0) rows.push({ label, resultKind, tally });
+    }
+  };
+  addGroupRows('Overall', stats.byResult, true);
+  for (const [folderLabel, folderStats] of stats.byFolder) {
+    addGroupRows(`folder: ${folderLabel}`, folderStats.byResult, true);
   }
 
-  const rows = [{ label: 'Overall', t: stats.total }];
-  for (const machine of ['minipc', 'wsl']) {
-    rows.push({ label: `machine: ${machine}`, t: stats.byMachine[machine] });
+  const modelEntries = [...stats.byModel.entries()].sort(
+    (left, right) => totalEdits(right[1]) - totalEdits(left[1]),
+  );
+  const otherResultTallies = newResultTallies();
+  for (const [model, resultTallies] of modelEntries) {
+    if (totalEdits(resultTallies) < 50) {
+      for (const resultKind of EDIT_RESULT_KINDS) {
+        addTally(otherResultTallies[resultKind], resultTallies[resultKind]);
+      }
+    } else {
+      addGroupRows(`model: ${model}`, resultTallies, false);
+    }
   }
-  for (const r of majorModels) rows.push(r);
-  if (otherTally.edits > 0) rows.push({ label: 'model: other', t: otherTally });
+  if (totalEdits(otherResultTallies) > 0) {
+    addGroupRows('model: other', otherResultTallies, false);
+  }
 
+  const folderSummary = [...stats.byFolder.entries()]
+    .map(([folderLabel, folderStats]) => `${folderLabel} ${folderStats.sessions}`)
+    .join(', ');
   console.log(
-    `Sessions: ${stats.sessions} (minipc ${stats.byMachine.minipc.sessions}, wsl ${stats.byMachine.wsl.sessions}); ` +
+    `Sessions: ${stats.sessions} (${folderSummary}); ` +
       `date range: ${stats.minTs.slice(0, 10) || 'n/a'} .. ${stats.maxTs.slice(0, 10) || 'n/a'}`,
   );
   console.log(
-    `Excluded edits whose result did not start with "Successfully replaced" (already a diff): ${stats.excludedDiffEdits}`,
+    `Excluded edits whose result was neither a bare success nor a diff shown: ${stats.excludedEdits}`,
   );
   console.log(`Edit calls with error results skipped: ${stats.failedEdits}`);
   console.log('');
@@ -457,4 +592,6 @@ function main() {
   }
 }
 
-main();
+const invokedDirectly =
+  process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+if (invokedDirectly) main();

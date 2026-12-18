@@ -87,3 +87,9 @@ Pi installed on this machine, not from npm, so it needs an installed Pi at
 `~/.pi/agent/install/current-version` and resolves `@earendil-works/*`, `typebox`
 and `@types/node` from that release. Without an installed Pi it prints one line
 and fails.
+
+## Scripts
+
+`node scripts/edit-rereads.mjs [--since YYYY-MM-DD]` measures how often the agent
+re-reads a file after editing it in pi session logs, separately for bare success
+and diff shown results.

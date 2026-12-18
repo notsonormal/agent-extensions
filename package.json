@@ -30,7 +30,7 @@
     "typebox": "*"
   },
   "scripts": {
-    "test": "node --test pi/extensions/*/*.test.ts herdr-app/mods/*/test/*.test.js && npm run typecheck",
+    "test": "node --test pi/extensions/*/*.test.ts herdr-app/mods/*/test/*.test.js scripts/edit-rereads.test.mjs && npm run typecheck",
     "typecheck": "node scripts/typecheck.mjs"
   },
   "devDependencies": {
