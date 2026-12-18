@@ -20,7 +20,8 @@
       "./pi/extensions/annotate-session/index.ts",
       "./pi/extensions/pi-herdr-delegate/index.ts",
       "./pi/extensions/rate-limit-wait/index.ts",
-      "./pi/extensions/edit-diff/index.ts"
+      "./pi/extensions/edit-diff/index.ts",
+      "./pi/extensions/neuralwatt-daily/index.ts"
     ]
   },
   "peerDependencies": {
