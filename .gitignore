@@ -2,4 +2,3 @@ node_modules/
 # Herdr writes these into a mod folder; they come from the installed app.
 herdr-app/mods/*/jsconfig.json
 herdr-app/mods/*/*.d.ts
-package-lock.json
